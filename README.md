@@ -6,8 +6,8 @@ A Windows tray utility for managing idle time and keeping the PC awake. Apps suc
 
 <img src="docs/screenshot-en.png" alt="Mouse Keeper's tray panel" width="360">
 
-- **Smart**, **Always** and **Prevent sleep only**. The last mode leaves the mouse alone and lets the display turn off.
-- **Run for** and **Pause for** offer presets, custom durations and a countdown in the panel and tray tooltip.
+- Two modes: **Smart** (only acts once you have actually stepped away) and
+  **Always** (acts on a fixed interval).
 - Small relative movements can shift the cursor at a screen edge.
 - Also keeps the screen on and stops the PC from going to sleep.
 - **Pause until**: take a break and have it resume by itself at a set time, e.g. 13:30.
@@ -42,7 +42,7 @@ source code, so the download matches what is in this repository.
 
 ## Using it
 
-### Modes
+### The two modes
 
 | | Smart (default) | Always |
 |---|---|---|
@@ -50,25 +50,15 @@ source code, so the download matches what is in this repository.
 | While you are using the PC | Does nothing at all | Keeps acting in the background |
 | Best for | Everyday use — pick this unless you have a reason not to | When you want completely predictable behaviour |
 
-**Prevent sleep only** requests that Windows stay awake for tasks such as downloads. It sends no mouse input and allows the screen to turn off. Switching back restores your mouse interval and display setting. Pausing, locking or quitting releases the power request.
-
-### Quick timers
-
-- **Run for** starts or replaces a timer for 30, 60 or 120 minutes. **Cancel run timer** removes the one-off limit without changing daily auto-stop.
-- **Pause for** takes a break for 15, 30 or 60 minutes. Choose **Resume now** to end it early.
-- Choose **Custom** on either row to set 1–1440 minutes with the ±1 and ±15 buttons. The run timer previews the effective stop time before you start.
-- The status card and tray tooltip show the next stop or resume time and a countdown in HH:MM:SS. A weekday marks a different day. The earlier of the timer and daily stop wins, even during a quick pause or sleep.
-- A 60-minute run at 17:45 with auto-stop set to 18:00 lasts only 15 minutes. A manual pause clears the run timer. Timers apply to this session only. Restarting uses your usual startup settings.
-
 ### The panel
 
 Right-click the tray icon to open the panel shown in the screenshot above:
 
 | Item | What it does |
 |---|---|
-| Status card | Shows running / paused / locked, or when a pause ends. Click to start or pause |
+| Status card | Shows the current state and counts down to auto-stop or resume. Click to start or pause |
 | Pause until | Set a time with − / + and click **Pause**; it resumes by itself at that time (see below) |
-| Mode | Smart / Always / Prevent sleep only (see above) |
+| Mode | Smart / Always (see above) |
 | Interval | 30 / 45 / 60 / 90 / 120 / 180 seconds |
 | Auto-stop at | Click the text to tick it on or off, set the time with − / +. Stops by itself at that time (see below) |
 | Also block screen-off / sleep | Keeps the screen on and stops the PC from sleeping while running |
@@ -131,7 +121,7 @@ restart Mouse Keeper afterwards.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `mode` | `"smart"` | `smart` / `force` (Always) / `awake` (Prevent sleep only) |
+| `mode` | `"smart"` | `smart` / `force` (Always) |
 | `idle_threshold_sec` | `60` | Smart mode interval, 10–280 seconds |
 | `interval_sec` | `45` | Always mode interval, 5–280 seconds |
 | `move_pixels` | `1` | How far each tiny movement goes (it is undone immediately) |

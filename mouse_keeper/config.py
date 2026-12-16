@@ -18,8 +18,7 @@ from .i18n import LANGUAGES
 
 MODE_SMART = "smart"
 MODE_FORCE = "force"
-MODE_AWAKE = "awake"
-VALID_MODES = (MODE_SMART, MODE_FORCE, MODE_AWAKE)
+VALID_MODES = (MODE_SMART, MODE_FORCE)
 
 
 def config_dir() -> Path:
@@ -37,7 +36,7 @@ def log_path() -> Path:
 
 @dataclass
 class Config:
-    #: smart = only move once you have actually stepped away; force = move on a timer; awake = power only
+    #: smart = only move once you have actually stepped away; force = move on a timer
     mode: str = MODE_SMART
     #: Smart mode: idle seconds before injecting (also the cadence while away)
     idle_threshold_sec: int = 60
