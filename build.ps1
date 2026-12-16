@@ -24,21 +24,27 @@ $py = Join-Path $root ".venv\Scripts\python.exe"
 if (-not (Test-Path $py)) {
     Write-Host "No virtual environment found, creating one ..." -ForegroundColor Yellow
     python -m venv (Join-Path $root ".venv")
-    & $py -m pip install --upgrade pip
-    & $py -m pip install -r (Join-Path $root "requirements.txt") pyinstaller
+    if ($LASTEXITCODE -ne 0) { throw "Could not create the virtual environment" }
 }
 
-# The exe's own icon is baked in at build time, exported once from the
-# light-taskbar "running" artwork in assets\tray\light
+# A source-only .venv may already exist without PyInstaller.
+$ready = & $py -c @"
+from importlib.metadata import distributions
+packages = {d.name.lower(): d.version for d in distributions()}
+pillow = int(packages.get('pillow', '0').split('.')[0])
+print(int(packages.get('pyinstaller') == '6.21.0' and pillow >= 10))
+"@
+if ($LASTEXITCODE -ne 0 -or $ready -ne "1") {
+    & $py -m pip install -r (Join-Path $root "requirements.txt") pyinstaller==6.21.0
+    if ($LASTEXITCODE -ne 0) { throw "Build dependencies failed to install" }
+}
+
 Write-Host "Generating icon ..." -ForegroundColor Cyan
-& $py -c "import sys; sys.path.insert(0, r'$root'); from mouse_keeper.icon import export_ico; print(export_ico(r'$root\assets\app.ico'))"
+& $py -c "import sys; sys.path.insert(0, sys.argv[1]); from mouse_keeper.icon import export_ico; print(export_ico(sys.argv[2]))" $root (Join-Path $root "assets/app.ico")
+if ($LASTEXITCODE -ne 0) { throw "Icon export failed" }
 
 $mode = if ($OneFile) { "--onefile" } else { "--onedir" }
 Write-Host "Building ($mode) ..." -ForegroundColor Cyan
-
-# --add-data bundles the tray-icon source PNGs (assets\tray\light and \dark)
-# into the package. icon.py resolves them at runtime via sys._MEIPASS, which
-# PyInstaller sets for onedir builds too, not just onefile.
 & $py -m PyInstaller `
     --noconfirm `
     --clean `
@@ -52,6 +58,8 @@ Write-Host "Building ($mode) ..." -ForegroundColor Cyan
     --specpath (Join-Path $root "build") `
     (Join-Path $root "main.py")
 
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
+
 $exe = if ($OneFile) {
     Join-Path $root "dist\MouseKeeper.exe"
 } else {
@@ -59,6 +67,8 @@ $exe = if ($OneFile) {
 }
 
 if (Test-Path $exe) {
+    $smoke = Start-Process -FilePath $exe -ArgumentList "--smoke-test" -WindowStyle Hidden -PassThru -Wait
+    if ($smoke.ExitCode -ne 0) { throw "Packaged app smoke test failed" }
     $size = [math]::Round((Get-Item $exe).Length / 1MB, 1)
     Write-Host "`nDone: $exe  ($size MB)" -ForegroundColor Green
     if (-not $OneFile) {

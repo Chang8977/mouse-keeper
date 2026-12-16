@@ -167,6 +167,7 @@ class Panel:
         self.canvas.bind("<Enter>", self._on_motion)
         self.canvas.bind("<Leave>", self._on_leave)
         self.canvas.bind("<Button-1>", self._on_click)
+        self.win.bind("<MouseWheel>", self._wheel)
 
         self.build()
 
@@ -276,7 +277,8 @@ class Panel:
 
         self.width = width
         self.height = y + m.px(PAD_Y)
-        self.canvas.configure(width=self.width, height=self.height)
+        self.canvas.configure(width=self.width, height=self.height,
+                              scrollregion=(0, 0, self.width, self.height))
         if self._anchor is not None:
             # Already on screen: the content (page, language, a longer label)
             # may have changed the size, so re-place it against the same corner.
@@ -392,9 +394,15 @@ class Panel:
                 return i
         return None
 
+    def _wheel(self, event) -> None:
+        if self.height > self.canvas.winfo_height():
+            self._kbd = None
+            self.canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            self.sync_hover()
+
     def _on_motion(self, event) -> None:
         self._kbd = None                      # the mouse takes over again
-        self._apply_hover(self._zone_at(event.x, event.y))
+        self._apply_hover(self._zone_at(event.x, self.canvas.canvasy(event.y)))
 
     def _apply_hover(self, idx: int | None) -> None:
         if idx == self._hover:
@@ -439,6 +447,13 @@ class Panel:
         else:
             nxt = (cur + step) % len(self.zones)
         self._kbd = nxt
+        zone = self.zones[nxt]
+        top = self.canvas.canvasy(0)
+        visible = self.canvas.winfo_height()
+        if zone.y0 < top:
+            self.canvas.yview_moveto(zone.y0 / self.height)
+        elif zone.y1 > top + visible:
+            self.canvas.yview_moveto((zone.y1 - visible) / self.height)
         self._apply_hover(nxt)
 
     def activate_focus(self) -> bool:
@@ -452,11 +467,12 @@ class Panel:
         """Swap in a new item list (another page, another language). Keyboard
         focus restarts at the top, since its old position meant another row."""
         self.items = items
+        self.canvas.yview_moveto(0)
         if self._kbd is not None:
             self._kbd = 0
 
     def _on_click(self, event) -> None:
-        idx = self._zone_at(event.x, event.y)
+        idx = self._zone_at(event.x, self.canvas.canvasy(event.y))
         if idx is None:
             return
         self.zones[idx].action()
@@ -470,7 +486,8 @@ class Panel:
             return
         x, y = px - self.win.winfo_rootx(), py - self.win.winfo_rooty()
         self._hover = -1  # force a recompute
-        self._apply_hover(self._zone_at(x, y) if 0 <= x < self.width and 0 <= y < self.height
+        self._apply_hover(self._zone_at(x, self.canvas.canvasy(y))
+                          if 0 <= x < self.width and 0 <= y < self.canvas.winfo_height()
                           else None)
 
     # ------------------------------------------------------------------
@@ -484,6 +501,7 @@ class Panel:
             area = (0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight())
         self._anchor = (int(x), int(y))
         self._area = area
+        self.canvas.yview_moveto(0)
         self._place()
         self.win.deiconify()
         self.win.lift()
@@ -496,8 +514,9 @@ class Panel:
         ax, ay = self._anchor
         left, top, right, bottom = self._area
         x = max(left, min(ax - self.width, right - self.width))
-        y = max(top, min(ay - self.height, bottom - self.height))
-        self.win.geometry(f"{self.width}x{self.height}+{x}+{y}")
+        height = min(self.height, bottom - top)
+        y = max(top, min(ay - height, bottom - height))
+        self.win.geometry(f"{self.width}x{height}+{x}+{y}")
 
     def hidden(self) -> None:
         """Forget the anchor once withdrawn, so a rebuild while hidden does not

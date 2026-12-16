@@ -136,7 +136,7 @@ kernel32.SetThreadExecutionState.argtypes = (wintypes.DWORD,)
 kernel32.SetThreadExecutionState.restype = wintypes.DWORD
 
 
-def keep_awake(display: bool = True) -> None:
+def keep_awake(display: bool = True) -> bool:
     """Declare "this thread is busy" to block sleep, optionally the display too.
 
     A long-lived thread has to keep asserting this; Windows clears the state
@@ -145,12 +145,12 @@ def keep_awake(display: bool = True) -> None:
     flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED
     if display:
         flags |= ES_DISPLAY_REQUIRED
-    kernel32.SetThreadExecutionState(flags)
+    return bool(kernel32.SetThreadExecutionState(flags))
 
 
-def release_awake() -> None:
+def release_awake() -> bool:
     """Drop the declaration above and restore default power behaviour."""
-    kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+    return bool(kernel32.SetThreadExecutionState(ES_CONTINUOUS))
 
 
 # --------------------------------------------------------------------------
@@ -168,18 +168,37 @@ user32.CloseDesktop.argtypes = (wintypes.HANDLE,)
 user32.CloseDesktop.restype = wintypes.BOOL
 
 
+wts = ctypes.WinDLL("wtsapi32", use_last_error=True)
+wts.WTSQuerySessionInformationW.argtypes = (
+    wintypes.HANDLE, wintypes.DWORD, ctypes.c_int,
+    ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.DWORD))
+wts.WTSQuerySessionInformationW.restype = wintypes.BOOL
+wts.WTSFreeMemory.argtypes = (ctypes.c_void_p,)
+wts.WTSFreeMemory.restype = None
+WTS_CURRENT_SESSION = 0xFFFFFFFF
+WTS_CONNECT_STATE = 8
+WTS_DISCONNECTED = 4
+
+
+def _disconnected() -> bool:
+    # A disconnected RDP session can still have an accessible input desktop.
+    data = ctypes.c_void_p()
+    size = wintypes.DWORD()
+    if not wts.WTSQuerySessionInformationW(None, WTS_CURRENT_SESSION, WTS_CONNECT_STATE,
+                                          ctypes.byref(data), ctypes.byref(size)):
+        return False  # Fall back to the desktop probe when WTS is unavailable.
+    try:
+        if not data.value or size.value < ctypes.sizeof(ctypes.c_int):
+            return False
+        return ctypes.c_int.from_address(data.value).value == WTS_DISCONNECTED
+    finally:
+        wts.WTSFreeMemory(data)
+
+
 def is_session_locked() -> bool:
-    """Whether the session is locked / on the secure desktop / disconnected.
-
-    How it works: locking switches the input desktop to Winlogon's secure
-    desktop, after which ``OpenInputDesktop`` fails for an ordinary process.
-    Compared with ``WTSRegisterSessionNotification`` this needs no hidden window
-    and no message loop -- it can simply be polled from the main loop.
-
-    Note this probes rather than subscribes, so it cannot tell a locked session
-    apart from a disconnected RDP one. For our purposes they are the same case:
-    injection will not land, so stop.
-    """
+    """Check both the session connection and access to the input desktop."""
+    if _disconnected():
+        return True
     hdesk = user32.OpenInputDesktop(0, False, DESKTOP_SWITCHDESKTOP)
     if not hdesk:
         return True
@@ -191,6 +210,10 @@ def is_session_locked() -> bool:
 # Single-instance mutex
 # --------------------------------------------------------------------------
 
+kernel32.CreateMutexW.argtypes = (ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR)
+kernel32.CreateMutexW.restype = wintypes.HANDLE
+kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+kernel32.CloseHandle.restype = wintypes.BOOL
 ERROR_ALREADY_EXISTS = 183
 _mutex_handle = None
 
@@ -329,6 +352,12 @@ def format_hotkey(spec: str) -> str:
     return "+".join(out)
 
 
+def valid_combination(modifiers: int, vk: int) -> bool:
+    strong = modifiers & (MOD_CONTROL | MOD_ALT | MOD_WIN)
+    return bool(strong or 0x7C <= vk <= 0x87 or
+                (0x70 <= vk <= 0x7B and modifiers & MOD_SHIFT))
+
+
 class HotKeyParseError(ValueError):
     pass
 
@@ -351,6 +380,8 @@ def parse_hotkey(spec: str) -> tuple[int, int]:
             raise HotKeyParseError(f"unrecognised key: {part!r} (in {spec!r})")
     if vk is None:
         raise HotKeyParseError(f"hotkey {spec!r} has no main key")
+    if not valid_combination(modifiers, vk):
+        raise HotKeyParseError("combine with Ctrl, Alt or Win")
     return modifiers | MOD_NOREPEAT, vk
 
 

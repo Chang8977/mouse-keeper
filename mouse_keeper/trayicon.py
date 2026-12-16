@@ -39,6 +39,12 @@ WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT,
 user32.DefWindowProcW.argtypes = (wintypes.HWND, wintypes.UINT,
                                   wintypes.WPARAM, wintypes.LPARAM)
 user32.DefWindowProcW.restype = LRESULT
+kernel32.GetModuleHandleW.argtypes = (wintypes.LPCWSTR,)
+kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+user32.CreateWindowExW.argtypes = (
+    wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+    wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, ctypes.c_void_p)
 user32.CreateWindowExW.restype = wintypes.HWND
 user32.PeekMessageW.argtypes = (ctypes.c_void_p, wintypes.HWND,
                                 wintypes.UINT, wintypes.UINT, wintypes.UINT)

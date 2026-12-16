@@ -71,6 +71,8 @@ def fetch_latest() -> tuple[str, str] | None:
             data = json.loads(resp.read().decode("utf-8"))
     except Exception:
         return None
+    if not isinstance(data, dict):
+        return None
     tag = str(data.get("tag_name") or "")
     if data.get("draft") or data.get("prerelease") or parse_version(tag) is None:
         return None
@@ -111,23 +113,23 @@ class UpdateChecker(threading.Thread):
         self._on_found = on_found
         self._log = log or (lambda _msg: None)
         self._wake = threading.Event()
-        self._stop = threading.Event()
+        self._stop_event = threading.Event()
 
     def poke(self) -> None:
         self._wake.set()
 
     def stop(self) -> None:
-        self._stop.set()
+        self._stop_event.set()
         self._wake.set()
 
     def run(self) -> None:
         last_ok: float | None = None
         last_try: float | None = None
         delay = FIRST_DELAY_SEC
-        while not self._stop.is_set():
+        while not self._stop_event.is_set():
             poked = self._wake.wait(delay)
             self._wake.clear()
-            if self._stop.is_set():
+            if self._stop_event.is_set():
                 return
             delay = POLL_SEC
             now = time.time()
@@ -135,6 +137,8 @@ class UpdateChecker(threading.Thread):
                 continue
             last_try = now
             result = fetch_latest()
+            if self._stop_event.is_set() or not self._enabled():
+                continue
             if result is None:
                 self._log("update check: no answer (offline or blocked), retrying in an hour")
                 continue

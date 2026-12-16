@@ -11,6 +11,7 @@ import json
 import os
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import clock
 from .i18n import LANGUAGES
@@ -51,7 +52,7 @@ class Config:
     #: UI language. "auto" follows the Windows display language.
     language: str = "auto"
     #: Global pause / resume hotkey; an empty string turns it off
-    hotkey: str = "ctrl+alt+f12"
+    hotkey: str = "ctrl+alt+m"
     #: Look for a newer release on GitHub (once at startup, then daily)
     check_updates: bool = True
     #: Last time picked in the panel's "Pause until" row ("HH:MM")
@@ -62,6 +63,9 @@ class Config:
     log_enabled: bool = False
 
     # ------------------------------------------------------------------
+    # Never overwrite a file that could not be read or backed up.
+    _save_blocked = False
+
     def clamp(self) -> None:
         """Pull out-of-range values back in so a hand-edited file cannot break things."""
         if self.mode not in VALID_MODES:
@@ -69,18 +73,18 @@ class Config:
         self.idle_threshold_sec = _clamp_int(self.idle_threshold_sec, 10, 280, 60)
         self.interval_sec = _clamp_int(self.interval_sec, 5, 280, 45)
         self.move_pixels = _clamp_int(self.move_pixels, 1, 50, 1)
-        self.auto_stop_enabled = bool(self.auto_stop_enabled)
+        self.auto_stop_enabled = _boolean(self.auto_stop_enabled, True)
         self.auto_stop_at = clock.clean_hhmm(self.auto_stop_at, clock.DEFAULT_AUTO_STOP)
-        self.keep_display_on = bool(self.keep_display_on)
-        self.start_active = bool(self.start_active)
-        self.log_enabled = bool(self.log_enabled)
+        self.keep_display_on = _boolean(self.keep_display_on, True)
+        self.start_active = _boolean(self.start_active, True)
+        self.log_enabled = _boolean(self.log_enabled, False)
         # "" is a deliberate "no hotkey"; only a non-string is treated as broken
         if not isinstance(self.hotkey, str):
-            self.hotkey = "ctrl+alt+f12"
+            self.hotkey = "ctrl+alt+m"
         self.hotkey = self.hotkey.strip().lower()
-        self.check_updates = bool(self.check_updates)
+        self.check_updates = _boolean(self.check_updates, True)
         self.pause_until = clock.clean_hhmm(self.pause_until, clock.DEFAULT_PAUSE_UNTIL)
-        if self.language != "auto" and self.language not in LANGUAGES:
+        if not isinstance(self.language, str) or self.language not in LANGUAGES:
             self.language = "auto"
 
     @property
@@ -99,34 +103,58 @@ class Config:
     def load(cls) -> "Config":
         path = config_path()
         cfg = cls()
-        if path.exists():
-            try:
-                # utf-8-sig: a hand-edited config often carries a BOM (Notepad
-                # and PowerShell's Out-File both add one), and plain utf-8 would
-                # blow up with a JSONDecodeError on it.
-                raw = json.loads(path.read_text(encoding="utf-8-sig"))
-            except (json.JSONDecodeError, OSError):
-                raw = {}
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            return cfg
+        except OSError:
+            cfg._save_blocked = True
+            return cfg
+        try:
+            raw = json.loads(data.decode("utf-8-sig"))
             if not isinstance(raw, dict):
-                raw = {}
-            _migrate(raw)
-            known = {f.name for f in fields(cls)}
-            for key, value in raw.items():
-                if key in known:
-                    setattr(cfg, key, value)
+                raise ValueError("expected a JSON object")
+        except (ValueError, RecursionError):
+            try:
+                with NamedTemporaryFile(dir=path.parent, prefix="config-", suffix=".bak",
+                                        delete=False) as backup:
+                    backup.write(data)
+            except OSError:
+                cfg._save_blocked = True
+            return cfg
+        _migrate(raw)
+        known = {f.name for f in fields(cls)}
+        for key, value in raw.items():
+            if key in known:
+                setattr(cfg, key, value)
         cfg.clamp()
         return cfg
 
     def save(self) -> None:
+        if self._save_blocked:
+            raise OSError("Cannot safely replace unreadable configuration")
         self.clamp()
         path = config_path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        payload = json.dumps(asdict(self), indent=2, ensure_ascii=False)
+        payload = json.dumps(asdict(self), indent=2, ensure_ascii=True)
         # Write to a temp file and swap it in, so losing power mid-write cannot
         # leave a half-written config behind.
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, path)
+        fh = NamedTemporaryFile(dir=path.parent, prefix="config-", suffix=".tmp",
+                                mode="w", encoding="utf-8", delete=False)
+        tmp = Path(fh.name)
+        try:
+            with fh:
+                fh.write(payload)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _boolean(value, default: bool) -> bool:
+    if isinstance(value, str):
+        return {"true": True, "false": False, "1": True, "0": False}.get(
+            value.strip().lower(), default)
+    return bool(value) if value in (True, False) else default
 
 
 def _migrate(raw: dict) -> None:
@@ -141,12 +169,12 @@ def _migrate(raw: dict) -> None:
     if "auto_stop_enabled" not in raw and "auto_stop_hours" in raw:
         try:
             raw["auto_stop_enabled"] = float(raw["auto_stop_hours"]) > 0
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
 
 
 def _clamp_int(value, low: int, high: int, default: int) -> int:
     try:
         return max(low, min(high, int(value)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default

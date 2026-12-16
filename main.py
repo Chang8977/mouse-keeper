@@ -62,8 +62,9 @@ def run_self_check() -> int:
         return 1
 
     ok = winapi.send_mouse_move(1, 0)
-    time.sleep(0.05)
-    ok = winapi.send_mouse_move(-1, 0) and ok
+    if ok:
+        time.sleep(0.05)
+        ok = winapi.send_mouse_move(-1, 0)
     time.sleep(0.1)
 
     after = winapi.get_idle_seconds()
@@ -88,23 +89,36 @@ def run_self_check() -> int:
 
 
 def main() -> int:
+    if "--smoke-test" in sys.argv:
+        # Offline package check: no tray, input, settings, or background workers.
+        try:
+            from mouse_keeper import icon, tray
+            from mouse_keeper.trayicon import TrayIcon
+
+            window = TrayIcon(APP_NAME, lambda: None, lambda: None)
+            window.close()
+            for variant in icon.VARIANTS:
+                for state in icon.STATES:
+                    icon.icon_for(state, variant).close()
+            return 0 if tray.__version__ == __version__ else 1
+        except Exception:
+            return 1
     if "--check" in sys.argv:
         return run_self_check()
 
     from mouse_keeper import i18n, winapi
     from mouse_keeper.config import Config
 
-    # A message box may be needed before App exists, so settle the language first
-    i18n.set_language(Config.load().language)
-
-    if not winapi.acquire_single_instance():
-        _message_box(i18n.t("msg_already_running", app=APP_NAME))
-        return 0
-
-    from mouse_keeper.tray import App
-
     try:
-        App().run()
+        if not winapi.acquire_single_instance():
+            i18n.set_language("auto")
+            _message_box(i18n.t("msg_already_running", app=APP_NAME))
+            return 0
+        config = Config.load()
+        i18n.set_language(config.language)
+        from mouse_keeper.tray import App
+
+        App(config).run()
     except Exception as exc:
         _message_box(i18n.t("msg_crashed", app=APP_NAME, err=repr(exc)))
         return 1

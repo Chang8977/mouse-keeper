@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import tempfile
+import threading
 import time
 import tkinter as tk
 import webbrowser
@@ -30,7 +31,7 @@ from .trayicon import TrayIcon
 #: decides you are away.
 CADENCE_CHOICES = (30, 45, 60, 90, 120, 180)
 #: How often tray messages are drained
-PUMP_MS = 20
+PUMP_MS = 50
 #: How often the icon / tooltip are refreshed
 REFRESH_MS = 2000
 #: How often the open panel refreshes. The detail line is only accurate to the
@@ -40,10 +41,14 @@ PANEL_REFRESH_MS = 1000
 
 
 class App:
-    def __init__(self) -> None:
+    def __init__(self, config: Config | None = None) -> None:
         winui.enable_dpi_awareness()   # must happen before any window exists
 
-        self.config = Config.load()
+        self.config = config if config is not None else Config.load()
+        self._pause_time = self.config.pause_until
+        self._log_lock = threading.Lock()
+        self._failure = None
+        self._panel_timer = None
         i18n.set_language(self.config.language)
         self.engine = Engine(self.config, on_change=self._mark_dirty, log=self._log)
 
@@ -94,20 +99,33 @@ class App:
         self.updater.start()
         self.root.after(PUMP_MS, self._pump_loop)
         self.root.after(REFRESH_MS, self._refresh_loop)
-        self.root.after(PANEL_REFRESH_MS, self._panel_loop)
         self._log(f"{APP_NAME} {__version__} started, lang={i18n.current()}, "
                   f"config={config_path()}")
         self.root.mainloop()
 
+    def _save(self) -> None:
+        try:
+            self.config.save()
+        except OSError as exc:
+            self._log(f"settings save failed: {exc}")
+            self._notify(t("save_failed"))
+
     def _quit(self) -> None:
-        self._stop_hotkey()
-        self.updater.stop()
-        self.engine.shutdown()
-        self.config.save()
-        self._log("exit")
-        self.menu.close()
-        self.tray.close()
-        self.root.quit()
+        self._capturing = False
+        try:
+            self._stop_hotkey()
+            self.updater.stop()
+            self.engine.shutdown()
+            self._save()
+            self._log("exit")
+        finally:
+            try:
+                self.menu.close()
+            finally:
+                try:
+                    self.tray.close()
+                finally:
+                    self.root.quit()
 
     def _start_hotkey(self, spec: str, quiet: bool = False) -> str | None:
         """Register ``spec`` as the global hotkey. Returns the error, if any.
@@ -164,8 +182,10 @@ class App:
         self.root.after(REFRESH_MS, self._refresh_loop)
 
     def _panel_loop(self) -> None:
-        self.menu.refresh()
-        self.root.after(PANEL_REFRESH_MS, self._panel_loop)
+        self._panel_timer = None
+        if self.menu.visible:
+            self.menu.refresh()
+            self._panel_timer = self.root.after(PANEL_REFRESH_MS, self._panel_loop)
 
     def _mark_dirty(self) -> None:
         """Called from the engine thread: sets a flag only. The actual UI update
@@ -194,7 +214,12 @@ class App:
             self.engine.stats.resumed = False
             self._notify(t("notify_resumed"))
 
-        update = self._update
+        failure = ("input_failed" if self.engine.stats.input_failed else
+                   "power_failed" if self.engine.stats.power_failed else None)
+        if failure and failure != self._failure:
+            self._notify(t(failure))
+        self._failure = failure
+        update = self._update if self.config.check_updates else None
         if update and update[0] != self._update_notified:
             self._update_notified = update[0]
             self._notify(t("notify_update", v=update[0]))
@@ -232,6 +257,8 @@ class App:
         self.tray.foreground()
         x, y = winapi.get_cursor_pos()
         self.menu.popup(x, y)
+        if self.menu.visible and self._panel_timer is None:
+            self._panel_loop()
 
     # ------------------------------------------------------------------
     # Panel contents
@@ -240,7 +267,7 @@ class App:
         if self._page == "language":
             return self._language_items()
         update_rows: list[Item] = []
-        if self._update:
+        if self.config.check_updates and self._update:
             version, _url = self._update
             update_rows = [Item(text=lambda: t("row_update_available", v=version),
                                 action=self._open_update), separator()]
@@ -295,7 +322,7 @@ class App:
             Item(text=lambda: f"‹  {t('row_back')}", action=self._open_page("main")),
             separator(),
         ]
-        for code, name in i18n.available():
+        for code, name in [("auto", t("system_language")), *i18n.available()]:
             items.append(Item(kind="toggle", text=name, action=self._set_language(code),
                               checked=self._language_is(code)))
         return items
@@ -304,7 +331,7 @@ class App:
         step = clock.STEP_MINUTES
         timed = self.engine.stats.resume_at is not None
         go = t("opt_resume_now") if timed else t("opt_pause")
-        return [("−", -step), (self.config.pause_until, None), ("+", step), (go, "go")]
+        return [("−", -step), (self._pause_time, None), ("+", step), (go, "go")]
 
     def _auto_stop_options(self) -> list[tuple[str, object]]:
         step = clock.STEP_MINUTES
@@ -343,8 +370,8 @@ class App:
         self._auto_stop_edited()
 
     def _auto_stop_edited(self) -> None:
-        self.config.save()
         self.engine.auto_stop_changed()
+        self._save()
         self._after_change()
 
     def _toggle_display(self) -> None:
@@ -357,7 +384,7 @@ class App:
 
     def _after_change(self, save: bool = False) -> None:
         if save:
-            self.config.save()
+            self._save()
         self._apply_state()
         # The user just clicked, so this must show immediately and not go down
         # the "skip when unchanged" path.
@@ -373,13 +400,15 @@ class App:
     def _freshen_pause_time(self) -> None:
         """If the remembered time has already gone by today, offer one shortly
         ahead instead -- otherwise a quick click would pause until tomorrow."""
+        self._pause_time = self.config.pause_until
         if self.engine.stats.resume_at is not None:
             return
         now = datetime.now()
         if clock.next_occurrence(self.config.pause_until, now).date() != now.date():
-            self.config.pause_until = clock.suggest_resume(now)
+            self._pause_time = clock.suggest_resume(now)
 
     def _on_pause_row(self, value) -> None:
+        self.config.pause_until = self._pause_time
         if value == "go":
             if self.engine.stats.resume_at is not None:
                 self.engine.set_active(True)          # "Resume now"
@@ -391,6 +420,7 @@ class App:
             return
         self.config.pause_until = clock.shift(self.config.pause_until, value,
                                               clock.DEFAULT_PAUSE_UNTIL)
+        self._pause_time = self.config.pause_until
         if self.engine.stats.resume_at is not None:
             # Adjusting while a timed pause runs moves its end
             self.engine.pause_until(
@@ -425,12 +455,7 @@ class App:
         spec = winapi.hotkey_spec(mods, vk)
         if spec is None:
             return True                       # not a bindable key; keep waiting
-        is_fkey = 0x70 <= vk <= 0x87
-        strong = mods & (winapi.MOD_CONTROL | winapi.MOD_ALT | winapi.MOD_WIN)
-        # A bare letter or Shift+letter would be swallowed system-wide and break
-        # typing. Function keys are fine with any modifier, and F13-F24 (macro
-        # keys on some keyboards) even on their own.
-        if not (strong or (is_fkey and (mods or vk >= 0x7C))):
+        if not winapi.valid_combination(mods, vk):
             self._notify(t("notify_hotkey_needs_mod"))
             return True
         self._end_hotkey_capture(spec)
@@ -447,7 +472,7 @@ class App:
             self._start_hotkey(old)
         elif spec == "":
             self.config.hotkey = ""
-            self.config.save()
+            self._save()
             self._log("hotkey turned off")
             self._notify(t("notify_hotkey_off"))
         else:
@@ -457,12 +482,15 @@ class App:
                 self._start_hotkey(old)
             else:
                 self.config.hotkey = spec
-                self.config.save()
+                self._save()
                 self._log(f"hotkey set to {spec}")
                 self._notify(t("notify_hotkey_set", combo=winapi.format_hotkey(spec)))
         self._after_change()
 
     def _on_panel_closed(self) -> None:
+        if self._panel_timer is not None:
+            self.root.after_cancel(self._panel_timer)
+            self._panel_timer = None
         # Clicking away mid-capture means "never mind"
         if self._capturing:
             self._end_hotkey_capture(None)
@@ -472,10 +500,16 @@ class App:
         self.config.check_updates = not self.config.check_updates
         if self.config.check_updates:
             self.updater.poke()
+        else:
+            self._update = None
+            self._update_notified = None
+            self._rebuild_panel()
         self._after_change(save=True)
 
     def _on_update_found(self, version: str, url: str) -> None:
         """Called on the update thread: store and flag only."""
+        if not self.config.check_updates:
+            return
         self._update = (version, url)
         self._dirty = True
 
@@ -485,12 +519,12 @@ class App:
             webbrowser.open(self._update[1])
 
     def _language_is(self, code: str):
-        return lambda: i18n.current() == code
+        return lambda: self.config.language == code
 
     def _set_language(self, code: str):
         def handler():
             self.config.language = code
-            self.config.save()
+            self._save()
             i18n.set_language(code)
             # Fonts are chosen per language, so they must be rebuilt after a
             # switch or some scripts render as tofu boxes.
@@ -535,7 +569,10 @@ class App:
             path = log_path()
             path.parent.mkdir(parents=True, exist_ok=True)
             stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-            with path.open("a", encoding="utf-8") as fh:
-                fh.write(f"[{stamp}] {message}\n")
+            with self._log_lock:
+                if path.exists() and path.stat().st_size >= 1024 * 1024:
+                    path.replace(path.with_suffix(".log.1"))
+                with path.open("a", encoding="utf-8") as fh:
+                    fh.write(f"[{stamp}] {message}\n")
         except OSError:
             pass

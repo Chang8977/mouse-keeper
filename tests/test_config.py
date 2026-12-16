@@ -16,7 +16,7 @@ def test_defaults_without_a_file():
     assert c.auto_stop_enabled is True
     assert c.auto_stop_at == "18:00"
     assert c.pause_until == "13:30"
-    assert c.hotkey == "ctrl+alt+f12"
+    assert c.hotkey == "ctrl+alt+m"
 
 
 def test_bad_values_are_pulled_back_in():
@@ -31,7 +31,7 @@ def test_bad_values_are_pulled_back_in():
     assert c.auto_stop_at == "18:00"
     assert c.pause_until == "07:05"
     assert c.language == "auto"
-    assert c.hotkey == "ctrl+alt+f12"
+    assert c.hotkey == "ctrl+alt+m"
 
 
 def test_empty_hotkey_means_none():
@@ -76,3 +76,8 @@ def test_cadence_follows_the_mode():
     c.set_cadence(30)
     assert c.interval_sec == 30 and c.cadence_sec == 30
     assert c.idle_threshold_sec == 90
+
+
+def test_existing_hotkey_preserved():
+    write_raw({"hotkey": "ctrl+alt+f12"})
+    assert Config.load().hotkey == "ctrl+alt+f12"

@@ -59,5 +59,7 @@ def suggest_resume(now: datetime, ahead_minutes: int = 30,
     """A sensible default resume time: at least ``ahead_minutes`` from now,
     rounded up to the step grid (12:07 -> 12:45 with the defaults)."""
     m = now.hour * 60 + now.minute + ahead_minutes
+    if now.second or now.microsecond:
+        m += 1
     m = -(-m // step) * step
     return fmt_hhmm(m)

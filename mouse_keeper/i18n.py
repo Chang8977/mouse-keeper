@@ -38,6 +38,10 @@ DEFAULT = "en"
 
 STRINGS: dict[str, dict[str, str]] = {
     "en": {
+        "input_failed": "Input failed",
+        "power_failed": "Power request failed",
+        "save_failed": "Settings could not be saved",
+        "system_language": "Follow system",
         "state_running": "Running",
         "state_paused": "Paused",
         "state_stopped": "Auto-stopped",
@@ -91,6 +95,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "Version {v} is available — open the panel to download it.",
     },
     "zh-Hans": {
+        "input_failed": "鼠标操作未生效",
+        "power_failed": "电源请求失败",
+        "save_failed": "未能保存设置",
+        "system_language": "跟随系统",
         "state_running": "运行中",
         "state_paused": "已暂停",
         "state_stopped": "已自动停止",
@@ -144,6 +152,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "新版本 {v} 已发布，打开面板即可下载。",
     },
     "zh-Hant": {
+        "input_failed": "滑鼠操作未生效",
+        "power_failed": "電源要求失敗",
+        "save_failed": "無法儲存設定",
+        "system_language": "跟隨系統",
         "state_running": "執行中",
         "state_paused": "已暫停",
         "state_stopped": "已自動停止",
@@ -197,6 +209,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "新版本 {v} 已發布，開啟面板即可下載。",
     },
     "ja": {
+        "input_failed": "マウス操作に失敗",
+        "power_failed": "電源要求に失敗",
+        "save_failed": "設定を保存できませんでした",
+        "system_language": "システムに合わせる",
         "state_running": "実行中",
         "state_paused": "一時停止中",
         "state_stopped": "自動停止しました",
@@ -250,6 +266,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "バージョン {v} が公開されました。パネルからダウンロードできます。",
     },
     "ko": {
+        "input_failed": "마우스 입력 실패",
+        "power_failed": "전원 요청 실패",
+        "save_failed": "설정을 저장하지 못했습니다",
+        "system_language": "시스템 설정 사용",
         "state_running": "실행 중",
         "state_paused": "일시 중지됨",
         "state_stopped": "자동 중지됨",
@@ -303,6 +323,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "새 버전 {v}이(가) 나왔습니다. 패널에서 다운로드하세요.",
     },
     "de": {
+        "input_failed": "Eingabe fehlgeschlagen",
+        "power_failed": "Energieanforderung fehlgeschlagen",
+        "save_failed": "Einstellungen konnten nicht gespeichert werden",
+        "system_language": "Systemsprache",
         "state_running": "Aktiv",
         "state_paused": "Pausiert",
         "state_stopped": "Autom. gestoppt",
@@ -356,6 +380,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "Version {v} ist verfügbar — im Panel herunterladen.",
     },
     "fr": {
+        "input_failed": "Échec de la saisie",
+        "power_failed": "Échec de la demande d’alimentation",
+        "save_failed": "Échec de l’enregistrement des paramètres",
+        "system_language": "Langue du système",
         "state_running": "Actif",
         "state_paused": "En pause",
         "state_stopped": "Arrêt automatique",
@@ -409,6 +437,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "La version {v} est disponible — téléchargez-la depuis le panneau.",
     },
     "es": {
+        "input_failed": "Error de entrada",
+        "power_failed": "Error de solicitud de energía",
+        "save_failed": "No se pudieron guardar los ajustes",
+        "system_language": "Idioma del sistema",
         "state_running": "Activo",
         "state_paused": "En pausa",
         "state_stopped": "Detenido automáticamente",
@@ -462,6 +494,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "La versión {v} está disponible: descárgala desde el panel.",
     },
     "pt": {
+        "input_failed": "Falha de entrada",
+        "power_failed": "Falha na solicitação de energia",
+        "save_failed": "Não foi possível salvar as configurações",
+        "system_language": "Idioma do sistema",
         "state_running": "Ativo",
         "state_paused": "Pausado",
         "state_stopped": "Parado automaticamente",
@@ -515,6 +551,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "notify_update": "A versão {v} está disponível — baixe pelo painel.",
     },
     "ru": {
+        "input_failed": "Ошибка ввода",
+        "power_failed": "Ошибка запроса питания",
+        "save_failed": "Не удалось сохранить настройки",
+        "system_language": "Язык системы",
         "state_running": "Работает",
         "state_paused": "Приостановлено",
         "state_stopped": "Остановлено автоматически",

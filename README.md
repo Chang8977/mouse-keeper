@@ -2,16 +2,13 @@
 
 **English** · [<span lang="zh-CN">简体中文</span>](README.zh-CN.md) · [<span lang="ja">日本語</span>](README.ja.md)
 
-A small Windows tray tool that keeps you showing as available. It makes Windows
-believe you are still at the keyboard, so apps that set your status from how
-long the PC has been idle — Microsoft Teams being the usual reason people want
-this — keep you green instead of switching you to "Away".
+A Windows tray utility for managing idle time and keeping the PC awake. Apps such as Teams determine availability independently.
 
 <img src="docs/screenshot-en.png" alt="Mouse Keeper's tray panel" width="360">
 
 - Two modes: **Smart** (only acts once you have actually stepped away) and
   **Always** (acts on a fixed interval).
-- The cursor does not visibly move, so it never gets in the way of your work.
+- Small relative movements can shift the cursor at a screen edge.
 - Also keeps the screen on and stops the PC from going to sleep.
 - **Pause until**: take a break and have it resume by itself at a set time, e.g. 13:30.
 - **Auto-stop**: stops by itself at a time you choose, e.g. 18:00, so it never runs all night.
@@ -100,7 +97,7 @@ it runs until the same time the next day, so pause it by hand when you are done.
 
 ### Hotkey
 
-`Ctrl+Alt+F12` pauses / resumes at any time — handy right before you share your
+`Ctrl+Alt+M` pauses / resumes at any time — handy right before you share your
 screen. To change it, click the **Hotkey** row in the panel and press the new
 combination. It has to include `Ctrl`, `Alt` or `Win`, so it cannot get in the
 way of normal typing (function keys also work with `Shift`, and `F13`–`F24` on
@@ -132,7 +129,7 @@ restart Mouse Keeper afterwards.
 | `auto_stop_enabled` | `true` | Stop by itself at `auto_stop_at` |
 | `auto_stop_at` | `"18:00"` | Auto-stop time (`HH:MM`) |
 | `language` | `"auto"` | `auto` or a language code such as `ja`, `de`, `zh-Hans` |
-| `hotkey` | `"ctrl+alt+f12"` | Pause / resume hotkey, `""` = none |
+| `hotkey` | `"ctrl+alt+m"` | Pause / resume hotkey, `""` = none |
 | `check_updates` | `true` | Look for new versions |
 | `pause_until` | `"13:30"` | Last time chosen in the Pause until row |
 | `start_active` | `true` | Start keeping you active right after launch |
@@ -141,16 +138,13 @@ restart Mouse Keeper afterwards.
 Intervals stop at 280 seconds because Teams switches you to "Away" after about
 five minutes without input.
 
+Existing shortcuts are preserved. If sleep covers both the scheduled resume and stop, Mouse Keeper stays stopped. Locking the PC or clearing the power option releases the power request. Mouse events can still affect idle timers.
+
 ---
 
 ## How it works
 
-Every so often Mouse Keeper sends Windows a one-pixel mouse movement and moves
-straight back, so the pointer stays exactly where it was. To Windows that counts
-as real input, which resets the idle timer that Teams and similar apps watch.
-
-This is also why tools that only stop the PC from sleeping are not enough: they
-keep the screen on, but they do not count as input, so you still go "Away".
+By default, Mouse Keeper requests a one-pixel movement followed by a return movement. If Windows refuses the first request, the return is skipped. A failure appears in the panel and retries are rate-limited.
 
 ---
 
@@ -235,9 +229,7 @@ machine), run this after either option:
 .venv\Scripts\python main.py --check
 ```
 
-`+ Self-check passed` means you are good to go. If it fails, the PC or its
-security software is blocking the simulated input and Mouse Keeper cannot work
-there.
+The self-check tests local input, cursor position and the Windows idle timer. It cannot verify availability in other apps. Moving the mouse or resting it at a screen edge may affect the result.
 
 ---
 

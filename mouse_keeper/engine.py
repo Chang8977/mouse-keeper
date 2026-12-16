@@ -41,12 +41,14 @@ class Stats:
     started_at: float = 0.0
     last_jiggle_at: float = 0.0
     auto_stopped: bool = False   # stopped because the auto-stop time came
+    input_failed: bool = False
+    power_failed: bool = False
     stalls: int = 0              # how many freeze/wake events were detected
     blocked: bool = False        # currently unable to inject (locked session)
     #: When a timed pause ("pause until 13:30") ends; None when there is none
     resume_at: datetime | None = None
     #: When the current run stops by itself; None while paused or when
-    #: auto-stop is off. Fixed when the run starts (see Engine._arm_auto_stop).
+    #: auto-stop is off. Fixed when the run starts (see Engine._deadline).
     stop_at: datetime | None = None
     #: Set when a timed pause ends by itself, so the UI can say so. The UI
     #: consumes it -- resets it to False -- so it shows exactly once.
@@ -72,7 +74,8 @@ class Engine:
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._awake_asserted = False
-        self._last_force_jiggle = 0.0
+        self._retry_at = 0.0
+        self._last_force_jiggle = float("-inf")
         self._thread = threading.Thread(target=self._run, name="engine", daemon=True)
 
     # ------------------------------------------------------------------
@@ -91,60 +94,55 @@ class Engine:
     def active(self) -> bool:
         return self._active
 
-    def set_active(self, value: bool) -> None:
+    def _transition(self, active: bool, *, resume_at: datetime | None = None,
+                    stop_at: datetime | None = None, stopped: bool = False,
+                    resumed: bool = False) -> None:
+        """Apply one whole transition while holding _lock. Notify after unlocking."""
+        self._active = active
+        self.stats.started_at = time.time() if active else 0.0
+        self.stats.resume_at = resume_at
+        self.stats.stop_at = stop_at
+        self.stats.auto_stopped = stopped
+        self.stats.resumed = resumed
+        self.stats.blocked = False
+        self.stats.input_failed = False
+        self.stats.power_failed = False
+        self._last_force_jiggle = float("-inf")
+        self._retry_at = 0.0
+
+    def _manual(self, value: bool | None) -> bool:
         with self._lock:
-            if value == self._active:
-                return
-            self._active = value
-            # Any explicit change -- user, hotkey or timer -- cancels a timed
-            # pause; pause_until() sets it again right after.
-            self.stats.resume_at = None
-            if value:
-                self.stats.started_at = time.time()
-                self.stats.auto_stopped = False
-                self.stats.blocked = False
-                self._arm_auto_stop()
-                # Jiggle straight away so presence turns green now rather than
-                # after a full cycle.
-                self._last_force_jiggle = 0.0
-            else:
-                self.stats.started_at = 0.0
-                self.stats.blocked = False
-                self.stats.stop_at = None
+            if value is None:
+                value = not self._active
+            if value == self._active and self.stats.resume_at is None:
+                return value
+            self._transition(value, stop_at=self._deadline(datetime.now()) if value else None)
         self._log("keep-alive started" if value else "keep-alive paused")
         self._on_change()
+        return value
+
+    def set_active(self, value: bool) -> None:
+        self._manual(value)
 
     def toggle(self) -> bool:
-        self.set_active(not self._active)
-        return self._active
+        return self._manual(None)
 
     def pause_until(self, when: datetime) -> None:
-        """Pause now and switch back on by itself at ``when``.
-
-        Calling it again while already paused just moves the resume time.
-        """
-        self.set_active(False)
-        self.stats.resume_at = when
-        self.stats.auto_stopped = False
+        with self._lock:
+            self._transition(False, resume_at=when)
         self._log(f"paused until {when:%Y-%m-%d %H:%M}")
         self._on_change()
 
     def auto_stop_changed(self) -> None:
-        """The auto-stop switch or time was changed: re-aim the current run."""
-        if self._active:
-            self._arm_auto_stop()
+        with self._lock:
+            if self._active:
+                self.stats.stop_at = self._deadline(datetime.now())
         self._on_change()
 
-    def _arm_auto_stop(self) -> None:
-        """Work out when the current run stops: the next time the clock shows
-        the auto-stop time. Started at 09:00 with 18:00 set, that is 18:00
-        today; started at 20:00 for an evening call, it is 18:00 tomorrow --
-        the setting means "stop at 18:00", whenever that next comes round.
-        """
-        c = self.config
-        self.stats.stop_at = (clock.next_occurrence(c.auto_stop_at, datetime.now(),
-                                                    clock.DEFAULT_AUTO_STOP)
-                              if c.auto_stop_enabled else None)
+    def _deadline(self, start: datetime) -> datetime | None:
+        if not self.config.auto_stop_enabled:
+            return None
+        return clock.next_occurrence(self.config.auto_stop_at, start, clock.DEFAULT_AUTO_STOP)
 
     # -- Three read-only views for the UI --------------------------------
     def state(self) -> str:
@@ -157,13 +155,19 @@ class Engine:
         state = self.state()
         if state == "paused" and self.stats.auto_stopped:
             return t("state_stopped")
+        if state == "running":
+            if self.stats.input_failed:
+                return t("input_failed")
+            if self.stats.power_failed:
+                return t("power_failed")
         return t(f"state_{state}")
 
     def status_text(self) -> str:
         """The detail line on the status card."""
         if not self._active:
-            if self.stats.resume_at is not None:
-                return t("detail_resume_at", when=self.when_text(self.stats.resume_at))
+            when = self.stats.resume_at
+            if when is not None:
+                return t("detail_resume_at", when=self.when_text(when))
             return t("detail_limit") if self.stats.auto_stopped else t("detail_start")
         if self.stats.blocked:
             return t("detail_locked")
@@ -207,11 +211,9 @@ class Engine:
         does not necessarily restore it.
         """
         self.stats.stalls += 1
-        self._log(f"system stall of ~{gap:.0f}s detected (sleep / modern standby), keep-alive re-armed")
-        if self._active:
-            winapi.keep_awake(display=self.config.keep_display_on)
-            self._awake_asserted = True
-            self._last_force_jiggle = 0.0  # make Always mode fire immediately
+        self._log(f"system stall of ~{gap:.0f}s detected")
+        # The next tick checks the deadline and desktop before requesting power.
+        self._last_force_jiggle = float("-inf")
         self._on_change()
 
     @staticmethod
@@ -222,65 +224,57 @@ class Engine:
             return hhmm
         return f"{t('days_short').split()[when.weekday()]} {hhmm}"
 
-    def _check_resume(self) -> None:
-        """End a timed pause once its time has come. Comparing against the
-        clock (rather than counting down) also covers waking from sleep after
-        the resume time has passed."""
-        when = self.stats.resume_at
-        if when is None or self._active or datetime.now() < when:
-            return
-        self._log("timed pause over, keep-alive on")
-        self.set_active(True)
-        self.stats.resumed = True
+    def _check_schedule(self) -> None:
+        with self._lock:
+            now = datetime.now()
+            when = self.stats.resume_at
+            if when is not None and now >= when:
+                # Sleep may have covered the entire scheduled run.
+                deadline = self._deadline(when)
+                if deadline is None or now < deadline:
+                    self._transition(True, stop_at=deadline, resumed=True)
+                else:
+                    self._transition(False, stopped=True)
+            elif self.stats.stop_at is not None and now >= self.stats.stop_at:
+                self._transition(False, stopped=True)
+            else:
+                return
+            resumed = self.stats.resumed
+        self._log("timed pause over" if resumed else "auto-stop time reached")
         self._on_change()
 
-    def _tick(self) -> None:
-        self._check_resume()
-        if not self._active:
-            if self._awake_asserted:
-                winapi.release_awake()
-                self._awake_asserted = False
-            return
-
-        # Re-assert the power request every tick: it costs almost nothing and
-        # covers the case where another program changed it.
-        winapi.keep_awake(display=self.config.keep_display_on)
-        self._awake_asserted = True
-
-        if self._reached_auto_stop():
-            self._log("auto-stop time reached, stopping")
-            with self._lock:
-                self._active = False
-                self.stats.started_at = 0.0
-                self.stats.stop_at = None
-                self.stats.auto_stopped = True
-            winapi.release_awake()
-            self._awake_asserted = False
+    def _power(self, requested: bool) -> None:
+        failed = False
+        if requested:
+            failed = winapi.keep_awake(display=True) is False
+            if not failed:
+                self._awake_asserted = True
+        elif self._awake_asserted:
+            failed = winapi.release_awake() is False
+            self._awake_asserted = failed
+        if failed != self.stats.power_failed:
+            self.stats.power_failed = failed
+            self._log("power request failed" if failed else "power state restored")
             self._on_change()
+
+    def _tick(self) -> None:
+        self._check_schedule()
+        if not self._active:
+            self._power(False)
             return
 
-        # Injection cannot land while the session is locked or disconnected, so
-        # stop and report it honestly instead of bumping the counter and showing
-        # a fake "running" in the tray.
         blocked = winapi.is_session_locked()
+        self._power(self._active and not blocked and self.config.keep_display_on)
         if blocked != self.stats.blocked:
             self.stats.blocked = blocked
-            self._log("session locked, pausing injection" if blocked
-                      else "session unlocked, resuming injection")
+            self._log("session locked" if blocked else "session unlocked")
             self._on_change()
-        if blocked:
-            return
-
-        if self._should_jiggle():
+        if not blocked and self._active and self._should_jiggle():
             self._jiggle()
 
-    def _reached_auto_stop(self) -> bool:
-        # Compared against the clock rather than counted down, so waking from
-        # sleep after the stop time stops straight away.
-        when = self.stats.stop_at
-        return when is not None and datetime.now() >= when
-
     def _should_jiggle(self) -> bool:
+        if time.monotonic() < self._retry_at:
+            return False
         if self.config.mode == MODE_SMART:
             # The events we inject refresh the idle timer too, so once the user
             # walks away this condition naturally becomes true once every
@@ -293,11 +287,13 @@ class Engine:
     def _jiggle(self) -> None:
         px = self.config.move_pixels
         ok = winapi.send_mouse_move(px, 0)
-        time.sleep(JIGGLE_GAP_SEC)
-        # Relative movement, so moving back lands the cursor exactly where it was
-        ok = winapi.send_mouse_move(-px, 0) and ok
+        if ok:
+            time.sleep(JIGGLE_GAP_SEC)
+            ok = winapi.send_mouse_move(-px, 0)
 
         self._last_force_jiggle = time.monotonic()
+        self.stats.input_failed = not ok
+        self._retry_at = 0.0 if ok else self._last_force_jiggle + 10.0
         if ok:
             self.stats.jiggles += 1
             self.stats.last_jiggle_at = time.time()
