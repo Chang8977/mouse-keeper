@@ -74,7 +74,9 @@ jobs:
           $name = "MouseKeeper-${{ steps.version.outputs.version }}-win64.zip"
           Compress-Archive -Path dist\MouseKeeper -DestinationPath $name
           $hash = (Get-FileHash $name -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name" | Out-File -Encoding ascii "$name.sha256"
+          # LF, not Out-File's CRLF: with a CRLF, `sha256sum -c` (Git Bash,
+          # WSL, Linux) reads the file name with a stray \r and fails.
+          [IO.File]::WriteAllText("$PWD\$name.sha256", "$hash  $name`n")
           Get-Content "$name.sha256"
           "zip=$name" >> $env:GITHUB_OUTPUT
 
