@@ -88,6 +88,7 @@ class Item:
     # status only
     state: Callable[[], str] | None = None
     detail: Callable[[], str] | None = None
+    countdown: Callable[[], str] | None = None
 
     # segmented only. May also be a callable returning the list, for chips
     # whose labels change while the panel is open.
@@ -189,6 +190,7 @@ class Panel:
                 # wider than a three-character CJK state.
                 need = (m.px(GUTTER + BADGE) + m.px(10)
                         + max(m.font_strong.measure(it.resolve_text()),
+                              m.font.measure(it.countdown() if it.countdown else ""),
                               m.font_dim.measure(it.detail() if it.detail else ""))
                         + m.px(RIGHT_PAD))
             else:
@@ -232,6 +234,7 @@ class Panel:
         for it in self.items:
             sig.append((it.kind, it.resolve_text(),
                         it.detail() if it.detail else None,
+                        it.countdown() if it.countdown else None,
                         it.state() if it.state else None,
                         _freeze(it.value()) if it.value else None,
                         tuple(label for label, _v in it.resolve_options()),
@@ -306,7 +309,8 @@ class Panel:
 
     def _draw_status(self, it: Item, y: int, width: int) -> int:
         m, c = self.menu, self.menu.colors
-        h = m.px(CARD_H)
+        timer = it.countdown() if it.countdown else ""
+        h = m.px(CARD_H + (19 if timer else 0))
         state = it.state() if it.state else "paused"
 
         # A flat coloured badge with a white glyph, the same visual language as
@@ -325,13 +329,16 @@ class Panel:
 
         tx = x0 + box + m.px(10)
         avail = width - tx - m.px(RIGHT_PAD)
-        self.canvas.create_text(tx, y + h // 2 - m.px(8),
+        self.canvas.create_text(tx, y + m.px(17),
                                 text=self._fit(it.resolve_text(), m.font_strong, avail),
                                 anchor="w", font=m.font_strong, fill=c["fg"])
-        self.canvas.create_text(tx, y + h // 2 + m.px(9),
+        self.canvas.create_text(tx, y + m.px(34),
                                 text=self._fit(it.detail() if it.detail else "",
                                                m.font_dim, avail),
                                 anchor="w", font=m.font_dim, fill=c["dim"])
+        if timer:
+            self.canvas.create_text(tx, y + m.px(52), anchor="w", font=m.font,
+                                    text=self._fit(timer, m.font, avail), fill=c["accent"])
         if it.action:
             self.zones.append(_Zone(m.px(PAD_X), y, width - m.px(PAD_X), y + h,
                                     it.action, m.px(HOVER_RADIUS + 1)))

@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import APP_NAME, __version__, autostart, clock, i18n, icon as icon_art, winapi, winui
 from .updates import UpdateChecker
-from .config import MODE_FORCE, MODE_SMART, Config, config_path, log_path
+from .config import MODE_AWAKE, MODE_FORCE, MODE_SMART, Config, config_path, log_path
 from .engine import Engine
 from .i18n import t
 from .menu import FluentMenu, Item, separator
@@ -29,6 +29,8 @@ from .trayicon import TrayIcon
 
 #: Cadences offered in the panel. Capped below 300 s, the point at which Teams
 #: decides you are away.
+MODE_KEYS = {MODE_SMART: "opt_smart", MODE_FORCE: "opt_force", MODE_AWAKE: "opt_awake"}
+PRESETS = {"run_for": (30, 60, 120), "pause_for": (15, 30, 60)}
 CADENCE_CHOICES = (30, 45, 60, 90, 120, 180)
 #: How often tray messages are drained
 PUMP_MS = 50
@@ -46,6 +48,8 @@ class App:
 
         self.config = config if config is not None else Config.load()
         self._pause_time = self.config.pause_until
+        self._minutes = 30
+        self._showing_limit = False
         self._log_lock = threading.Lock()
         self._failure = None
         self._panel_timer = None
@@ -79,7 +83,7 @@ class App:
         self._icon_variant: str | None = None
         self._auto_stop_notified = False
         self._dirty = True
-        #: Which page the panel shows: "main" or "language". Ten languages do
+        #: Main, language or a custom timer page. Ten languages do
         #: not fit on one row, and the panel deliberately has no cascading
         #: submenus (see menu.py), so the list is a second page of the panel.
         self._page = "main"
@@ -175,7 +179,8 @@ class App:
             self._log("tray icon added")
         # Lock state and the taskbar theme are both polled rather than pushed,
         # so compare unconditionally here regardless of the dirty flag.
-        if (self._dirty or self.engine.state() != self._icon_state
+        if (self._dirty or self.engine.stats.stop_at or self.engine.stats.resume_at
+                or self.engine.state() != self._icon_state
                 or self._current_icon_variant() != self._icon_variant):
             self._dirty = False
             self._apply_state()
@@ -204,13 +209,20 @@ class App:
             self.tray.set_icon(self._icon_paths[variant][state])
         self.tray.set_tooltip(self._tooltip())
 
-        if self.engine.stats.auto_stopped and not self._auto_stop_notified:
+        if (self.menu.visible and self._page == "main"
+                and self._showing_limit != bool(self.engine.stats.run_until)):
+            self._rebuild_panel()
+
+        stopped = self.engine.stats.stopped_at
+        if stopped and not self._auto_stop_notified:
             self._auto_stop_notified = True
-            self._notify(t("notify_autostop", when=self.config.auto_stop_at))
-        elif self.engine.active:
+            self._freshen_pause_time()
+            self._notify(t("notify_autostop", when=self.engine.when_text(stopped)))
+        elif not stopped:
             self._auto_stop_notified = False
 
         if self.engine.stats.resumed:
+            self._freshen_pause_time()
             self.engine.stats.resumed = False
             self._notify(t("notify_resumed"))
 
@@ -229,9 +241,13 @@ class App:
                 self._rebuild_panel()
 
     def _tooltip(self) -> str:
-        mode = t("opt_smart") if self.config.mode == MODE_SMART else t("opt_force")
-        return (f"{APP_NAME} · {self.engine.state_text()} · "
-                f"{mode} · {self.config.cadence_sec}s")
+        parts = [APP_NAME, self.engine.state_text(), t(MODE_KEYS[self.config.mode])]
+        if self.config.mode != MODE_AWAKE:
+            parts.append(f"{self.config.cadence_sec}s")
+        countdown = self.engine.countdown()
+        if countdown:
+            parts.append(countdown)
+        return " · ".join(parts)
 
     def _notify(self, message: str) -> None:
         try:
@@ -266,6 +282,21 @@ class App:
     def _build_items(self) -> list[Item]:
         if self._page == "language":
             return self._language_items()
+        if self._page in PRESETS:
+            return self._custom_items()
+        self._showing_limit = self.engine.stats.run_until is not None
+        timer_rows = [self._preset_row(key) for key in PRESETS]
+        if self._showing_limit:
+            timer_rows.append(Item(text=t("cancel_limit"), action=self._cancel_limit))
+        mouse_rows = []
+        if self.config.mode != MODE_AWAKE:
+            mouse_rows = [
+                Item(kind="segmented", text=t("row_cadence"),
+                     options=[(str(s), s) for s in CADENCE_CHOICES],
+                     value=lambda: self.config.cadence_sec, on_select=self._set_cadence),
+                Item(kind="toggle", text=t("row_keep_display"),
+                     action=self._toggle_display, checked=lambda: self.config.keep_display_on),
+            ]
         update_rows: list[Item] = []
         if self.config.check_updates and self._update:
             version, _url = self._update
@@ -274,20 +305,20 @@ class App:
         return [
             Item(kind="status",
                  text=self.engine.state_text,
-                 detail=self.engine.status_text,
+                 detail=self._status_detail,
+                 countdown=self.engine.countdown,
                  state=self.engine.state,
                  action=self._toggle_active),
             separator(),
+            *timer_rows,
             Item(kind="segmented", text=lambda: t("row_pause_until"),
                  options=self._pause_options,
                  value=lambda: "go" if self.engine.stats.resume_at else None,
                  on_select=self._on_pause_row),
             Item(kind="segmented", text=lambda: t("row_mode"),
-                 options=[(t("opt_smart"), MODE_SMART), (t("opt_force"), MODE_FORCE)],
+                 options=[(t(key), mode) for mode, key in MODE_KEYS.items()],
                  value=lambda: self.config.mode, on_select=self._set_mode),
-            Item(kind="segmented", text=lambda: t("row_cadence"),
-                 options=[(str(s), s) for s in CADENCE_CHOICES],
-                 value=lambda: self.config.cadence_sec, on_select=self._set_cadence),
+            *mouse_rows,
             # A toggle and a -/+ stepper in one row: the check mark and label
             # switch auto-stop on and off, the chips move the time.
             Item(kind="segmented", text=lambda: t("row_autostop"),
@@ -295,9 +326,6 @@ class App:
                  checked=lambda: self.config.auto_stop_enabled,
                  action=self._toggle_auto_stop,
                  on_select=self._shift_auto_stop),
-            Item(kind="toggle", text=lambda: t("row_keep_display"),
-                 action=self._toggle_display,
-                 checked=lambda: self.config.keep_display_on),
             separator(),
             Item(kind="toggle",
                  text=lambda: (t("row_autostart_stale") if autostart.is_stale()
@@ -316,6 +344,55 @@ class App:
             Item(text=lambda: t("row_quit"), action=self._quit),
             Item(kind="label", text=f"{APP_NAME} {__version__}"),
         ]
+
+    def _status_detail(self) -> str:
+        if self.engine.stats.resume_at:
+            return t(MODE_KEYS[self.config.mode])
+        return self.engine.status_text()
+
+    def _preset_row(self, key: str) -> Item:
+        options = [(t("minutes", n=n), n) for n in PRESETS[key]]
+        return Item(kind="segmented", text=t(key), options=[*options, (t("custom"), 0)],
+                    on_select=lambda n: self._choose_timer(key, n))
+
+    def _choose_timer(self, key: str, minutes: int) -> None:
+        if not minutes:
+            self._minutes = 30
+            self._open_page(key)()
+            return
+        if key == "run_for":
+            self.engine.run_for(minutes)
+            self._freshen_pause_time()
+        else:
+            self._pause_time = self.engine.pause_for(minutes).strftime("%H:%M")
+        self._page = "main"
+        self._rebuild_panel()
+        self._after_change()
+
+    def _cancel_limit(self) -> None:
+        self.engine.cancel_limit()
+        self._after_change()
+
+    def _custom_items(self) -> list[Item]:
+        key = self._page
+        run = key == "run_for"
+        items = [
+            Item(text=f"‹  {t('row_back')}", action=self._open_page("main")),
+            separator(),
+            Item(kind="segmented", text=t(key), options=lambda: [
+                ("−15", -15), ("−1", -1), (t("minutes", n=self._minutes), None),
+                ("+1", 1), ("+15", 15)], on_select=self._adjust_minutes),
+        ]
+        if run:
+            items.append(Item(kind="label", text=lambda: t("planned_stop",
+                when=self.engine.when_text(self.engine.preview_stop(self._minutes)))))
+        items.append(Item(text=t("start_run") if run else t("opt_pause"),
+                          action=lambda: self._choose_timer(key, self._minutes)))
+        return items
+
+    def _adjust_minutes(self, delta: int) -> None:
+        self._minutes = max(1, min(1440, self._minutes + delta))
+        self.menu.refresh(force=True)
 
     def _language_items(self) -> list[Item]:
         items: list[Item] = [
@@ -351,7 +428,8 @@ class App:
         self._after_change()
 
     def _set_mode(self, mode: str) -> None:
-        self.config.mode = mode
+        self.engine.set_mode(mode)
+        self._rebuild_panel()
         self._after_change(save=True)
 
     def _set_cadence(self, seconds: int) -> None:
@@ -401,24 +479,27 @@ class App:
         """If the remembered time has already gone by today, offer one shortly
         ahead instead -- otherwise a quick click would pause until tomorrow."""
         self._pause_time = self.config.pause_until
-        if self.engine.stats.resume_at is not None:
+        resume = self.engine.stats.resume_at
+        if resume is not None:
+            self._pause_time = resume.strftime("%H:%M")
             return
         now = datetime.now()
         if clock.next_occurrence(self.config.pause_until, now).date() != now.date():
             self._pause_time = clock.suggest_resume(now)
 
     def _on_pause_row(self, value) -> None:
-        self.config.pause_until = self._pause_time
         if value == "go":
             if self.engine.stats.resume_at is not None:
                 self.engine.set_active(True)          # "Resume now"
+                self._freshen_pause_time()
             else:
+                self.config.pause_until = self._pause_time
                 when = clock.next_occurrence(self.config.pause_until, datetime.now())
                 self.engine.pause_until(when)
                 self._notify(t("notify_paused_until", when=self.engine.when_text(when)))
             self._after_change(save=True)
             return
-        self.config.pause_until = clock.shift(self.config.pause_until, value,
+        self.config.pause_until = clock.shift(self._pause_time, value,
                                               clock.DEFAULT_PAUSE_UNTIL)
         self._pause_time = self.config.pause_until
         if self.engine.stats.resume_at is not None:
