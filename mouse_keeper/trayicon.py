@@ -42,6 +42,13 @@ user32.DefWindowProcW.restype = LRESULT
 user32.CreateWindowExW.restype = wintypes.HWND
 user32.PeekMessageW.argtypes = (ctypes.c_void_p, wintypes.HWND,
                                 wintypes.UINT, wintypes.UINT, wintypes.UINT)
+user32.RegisterWindowMessageW.argtypes = (wintypes.LPCWSTR,)
+user32.RegisterWindowMessageW.restype = wintypes.UINT
+
+#: Broadcast to every top-level window when the taskbar is (re)created --
+#: Explorer restarting after a crash, an update or a manual restart. All tray
+#: icons vanish with the old taskbar, and each program has to add its own back.
+WM_TASKBARCREATED = user32.RegisterWindowMessageW("TaskbarCreated")
 
 
 class WNDCLASS(ctypes.Structure):
@@ -90,7 +97,10 @@ class TrayIcon:
         self._on_left = on_left
         self._on_right = on_right
         self._hicon = 0
+        #: Whether the icon is currently in the notification area
         self._added = False
+        #: Whether it should be: set by show(), cleared by close()
+        self._wanted = False
         self._msg = wintypes.MSG()
 
         # The WNDPROC reference must be kept alive; once it is garbage collected
@@ -121,6 +131,12 @@ class TrayIcon:
 
     # ------------------------------------------------------------------
     def _wndproc(self, hwnd, msg, wparam, lparam):
+        if msg == WM_TASKBARCREATED and WM_TASKBARCREATED:
+            # Without this the icon is simply gone after Explorer restarts,
+            # while the app keeps running with no way to reach it.
+            self._added = False
+            self.ensure()
+            return 0
         if msg == WM_TRAYICON:
             try:
                 if lparam == WM_LBUTTONUP:
@@ -134,10 +150,22 @@ class TrayIcon:
 
     # ------------------------------------------------------------------
     def show(self, icon_path: str | Path) -> bool:
+        """Add the icon. False if the taskbar refused -- typically because it
+        does not exist yet, when starting with Windows. ensure() keeps trying."""
         self.set_icon(icon_path)
-        ok = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._nid)))
-        self._added = ok
-        return ok
+        self._wanted = True
+        return self.ensure()
+
+    def ensure(self) -> bool:
+        """Add the icon if it should be there but is not. Cheap; call it on a
+        timer."""
+        if self._wanted and not self._added:
+            self._added = bool(shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(self._nid)))
+        return self._added
+
+    @property
+    def added(self) -> bool:
+        return self._added
 
     def set_icon(self, icon_path: str | Path) -> None:
         new_icon = winui.load_icon(icon_path)
@@ -191,6 +219,7 @@ class TrayIcon:
             user32.DispatchMessageW(ctypes.byref(self._msg))
 
     def close(self) -> None:
+        self._wanted = False
         if self._added:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))
             self._added = False

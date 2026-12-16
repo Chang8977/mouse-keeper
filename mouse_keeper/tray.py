@@ -18,7 +18,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import APP_NAME, __version__, autostart, i18n, icon as icon_art, schedule, winapi, winui
+from . import APP_NAME, __version__, autostart, clock, i18n, icon as icon_art, winapi, winui
 from .updates import UpdateChecker
 from .config import MODE_FORCE, MODE_SMART, Config, config_path, log_path
 from .engine import Engine
@@ -29,7 +29,6 @@ from .trayicon import TrayIcon
 #: Cadences offered in the panel. Capped below 300 s, the point at which Teams
 #: decides you are away.
 CADENCE_CHOICES = (30, 45, 60, 90, 120, 180)
-AUTO_STOP_CHOICES = (0.0, 2.0, 4.0, 8.0, 12.0)
 #: How often tray messages are drained
 PUMP_MS = 20
 #: How often the icon / tooltip are refreshed
@@ -75,10 +74,9 @@ class App:
         self._icon_variant: str | None = None
         self._auto_stop_notified = False
         self._dirty = True
-        #: Which page the panel shows: "main", "language" or "schedule".
-        #: Ten languages or a full schedule do not fit on one row, and the
-        #: panel deliberately has no cascading submenus (see menu.py), so these
-        #: are extra pages within the same panel.
+        #: Which page the panel shows: "main" or "language". Ten languages do
+        #: not fit on one row, and the panel deliberately has no cascading
+        #: submenus (see menu.py), so the list is a second page of the panel.
         self._page = "main"
 
     # ------------------------------------------------------------------
@@ -88,7 +86,9 @@ class App:
         self._icon_variant = self._current_icon_variant()
         self._icon_state = icon_art.PAUSED
         if not self.tray.show(self._icon_paths[self._icon_variant][self._icon_state]):
-            raise OSError("failed to register the tray icon")
+            # Usually the taskbar is not up yet (starting with Windows);
+            # _refresh_loop keeps retrying until it is.
+            self._log("tray icon not added yet, will retry")
         self.engine.start()
         self._start_hotkey(self.config.hotkey)
         self.updater.start()
@@ -153,6 +153,8 @@ class App:
         self.root.after(PUMP_MS, self._pump_loop)
 
     def _refresh_loop(self) -> None:
+        if not self.tray.added and self.tray.ensure():
+            self._log("tray icon added")
         # Lock state and the taskbar theme are both polled rather than pushed,
         # so compare unconditionally here regardless of the dirty flag.
         if (self._dirty or self.engine.state() != self._icon_state
@@ -184,19 +186,22 @@ class App:
 
         if self.engine.stats.auto_stopped and not self._auto_stop_notified:
             self._auto_stop_notified = True
-            self._notify(t("notify_autostop", h=self.config.auto_stop_hours))
+            self._notify(t("notify_autostop", when=self.config.auto_stop_at))
         elif self.engine.active:
             self._auto_stop_notified = False
 
-        event, self.engine.stats.event = self.engine.stats.event, ""
-        if event:
-            self._notify({"on": t("notify_schedule_on"), "off": t("notify_schedule_off"),
-                          "resume": t("notify_resumed")}[event])
+        if self.engine.stats.resumed:
+            self.engine.stats.resumed = False
+            self._notify(t("notify_resumed"))
 
         update = self._update
         if update and update[0] != self._update_notified:
             self._update_notified = update[0]
             self._notify(t("notify_update", v=update[0]))
+            # The "Update available" row is part of the item list, so a panel
+            # that is open right now needs its list rebuilt to show it.
+            if self.menu.visible and self._page == "main":
+                self._rebuild_panel()
 
     def _tooltip(self) -> str:
         mode = t("opt_smart") if self.config.mode == MODE_SMART else t("opt_force")
@@ -234,8 +239,6 @@ class App:
     def _build_items(self) -> list[Item]:
         if self._page == "language":
             return self._language_items()
-        if self._page == "schedule":
-            return self._schedule_items()
         update_rows: list[Item] = []
         if self._update:
             version, _url = self._update
@@ -258,13 +261,13 @@ class App:
             Item(kind="segmented", text=lambda: t("row_cadence"),
                  options=[(str(s), s) for s in CADENCE_CHOICES],
                  value=lambda: self.config.cadence_sec, on_select=self._set_cadence),
+            # A toggle and a -/+ stepper in one row: the check mark and label
+            # switch auto-stop on and off, the chips move the time.
             Item(kind="segmented", text=lambda: t("row_autostop"),
-                 options=[(t("opt_unlimited") if h == 0 else f"{h:g}", h)
-                          for h in AUTO_STOP_CHOICES],
-                 value=lambda: self.config.auto_stop_hours, on_select=self._set_auto_stop),
-            Item(text=lambda: f"{t('row_schedule')} · {self._schedule_summary()}",
-                 action=self._open_page("schedule"),
-                 checked=lambda: self.config.schedule_enabled),
+                 options=self._auto_stop_options,
+                 checked=lambda: self.config.auto_stop_enabled,
+                 action=self._toggle_auto_stop,
+                 on_select=self._shift_auto_stop),
             Item(kind="toggle", text=lambda: t("row_keep_display"),
                  action=self._toggle_display,
                  checked=lambda: self.config.keep_display_on),
@@ -297,42 +300,15 @@ class App:
                               checked=self._language_is(code)))
         return items
 
-    def _schedule_items(self) -> list[Item]:
-        c = self.config
-        labels = t("days_short").split()
-        step = schedule.STEP_MINUTES
-        return [
-            Item(text=lambda: f"‹  {t('row_back')}", action=self._open_page("main")),
-            separator(),
-            Item(kind="toggle", text=lambda: t("row_schedule_enable"),
-                 action=self._toggle_schedule, checked=lambda: c.schedule_enabled),
-            Item(kind="segmented", text=lambda: t("row_days"),
-                 options=[(labels[d], d) for d in range(7)],
-                 value=lambda: tuple(c.schedule_days), on_select=self._toggle_day),
-            # -/+ steppers: the middle "chip" has value None, so it is a plain
-            # readout. Its text is baked into the item, which is why every
-            # change rebuilds the page.
-            Item(kind="segmented", text=lambda: t("row_start"),
-                 options=[("−", -step), (c.schedule_start, None), ("+", step)],
-                 on_select=self._shift_time("schedule_start", schedule.DEFAULT_START)),
-            Item(kind="segmented", text=lambda: t("row_end"),
-                 options=[("−", -step), (c.schedule_end, None), ("+", step)],
-                 on_select=self._shift_time("schedule_end", schedule.DEFAULT_END)),
-            Item(kind="label", text=lambda: t("label_schedule_hint")),
-        ]
-
     def _pause_options(self) -> list[tuple[str, object]]:
-        step = schedule.PAUSE_STEP_MINUTES
+        step = clock.STEP_MINUTES
         timed = self.engine.stats.resume_at is not None
         go = t("opt_resume_now") if timed else t("opt_pause")
         return [("−", -step), (self.config.pause_until, None), ("+", step), (go, "go")]
 
-    def _schedule_summary(self) -> str:
-        c = self.config
-        if not c.schedule_enabled:
-            return t("opt_off")
-        days = schedule.summarize_days(c.schedule_days, t("days_short").split())
-        return f"{days} {c.schedule_start}–{c.schedule_end}".strip()
+    def _auto_stop_options(self) -> list[tuple[str, object]]:
+        step = clock.STEP_MINUTES
+        return [("−", -step), (self.config.auto_stop_at, None), ("+", step)]
 
     def _hotkey_row_text(self) -> str:
         if self._capturing:
@@ -355,9 +331,21 @@ class App:
         self.config.set_cadence(seconds)
         self._after_change(save=True)
 
-    def _set_auto_stop(self, hours: float) -> None:
-        self.config.auto_stop_hours = hours
-        self._after_change(save=True)
+    def _toggle_auto_stop(self) -> None:
+        self.config.auto_stop_enabled = not self.config.auto_stop_enabled
+        self._auto_stop_edited()
+
+    def _shift_auto_stop(self, delta: int) -> None:
+        self.config.auto_stop_at = clock.shift(self.config.auto_stop_at, delta,
+                                               clock.DEFAULT_AUTO_STOP)
+        # Setting a time is a clear sign of wanting it, so it switches on too
+        self.config.auto_stop_enabled = True
+        self._auto_stop_edited()
+
+    def _auto_stop_edited(self) -> None:
+        self.config.save()
+        self.engine.auto_stop_changed()
+        self._after_change()
 
     def _toggle_display(self) -> None:
         self.config.keep_display_on = not self.config.keep_display_on
@@ -388,55 +376,26 @@ class App:
         if self.engine.stats.resume_at is not None:
             return
         now = datetime.now()
-        if schedule.next_occurrence(self.config.pause_until, now).date() != now.date():
-            self.config.pause_until = schedule.suggest_resume(now)
+        if clock.next_occurrence(self.config.pause_until, now).date() != now.date():
+            self.config.pause_until = clock.suggest_resume(now)
 
     def _on_pause_row(self, value) -> None:
         if value == "go":
             if self.engine.stats.resume_at is not None:
                 self.engine.set_active(True)          # "Resume now"
             else:
-                when = schedule.next_occurrence(self.config.pause_until, datetime.now())
+                when = clock.next_occurrence(self.config.pause_until, datetime.now())
                 self.engine.pause_until(when)
                 self._notify(t("notify_paused_until", when=self.engine.when_text(when)))
             self._after_change(save=True)
             return
-        self.config.pause_until = schedule.shift(self.config.pause_until, value,
-                                                 schedule.DEFAULT_PAUSE_UNTIL)
+        self.config.pause_until = clock.shift(self.config.pause_until, value,
+                                              clock.DEFAULT_PAUSE_UNTIL)
         if self.engine.stats.resume_at is not None:
             # Adjusting while a timed pause runs moves its end
             self.engine.pause_until(
-                schedule.next_occurrence(self.config.pause_until, datetime.now()))
+                clock.next_occurrence(self.config.pause_until, datetime.now()))
         self._after_change(save=True)
-
-    # -- Work hours -------------------------------------------------------
-    def _schedule_edited(self) -> None:
-        self.config.save()
-        self.engine.schedule_changed()
-        self._apply_state()
-        self._rebuild_panel()
-
-    def _toggle_schedule(self) -> None:
-        self.config.schedule_enabled = not self.config.schedule_enabled
-        self._schedule_edited()
-
-    def _toggle_day(self, day: int) -> None:
-        days = set(self.config.schedule_days)
-        if day in days:
-            # Keep at least one day: an empty schedule would silently never run
-            if len(days) == 1:
-                return
-            days.discard(day)
-        else:
-            days.add(day)
-        self.config.schedule_days = sorted(days)
-        self._schedule_edited()
-
-    def _shift_time(self, attr: str, default: str):
-        def handler(delta: int) -> None:
-            setattr(self.config, attr, schedule.shift(getattr(self.config, attr), delta, default))
-            self._schedule_edited()
-        return handler
 
     # -- Hotkey ---------------------------------------------------------
     def _begin_hotkey_capture(self) -> None:
@@ -545,7 +504,7 @@ class App:
         """Switching page or language replaces the whole item list, so a plain
         repaint is not enough."""
         if self.menu.panel is not None:
-            self.menu.panel.items = self._build_items()
+            self.menu.panel.set_items(self._build_items())
         self.menu.refresh(force=True)
 
     def _toggle_autostart(self) -> None:

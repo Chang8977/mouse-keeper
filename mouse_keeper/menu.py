@@ -75,7 +75,8 @@ class Item:
                  returns a set/tuple/list, every option in it is highlighted
                  (multi-select). An option whose value is None is drawn as
                  plain text and is not clickable -- the number between the
-                 two buttons of a -/+ stepper.
+                 two buttons of a -/+ stepper. With checked and action set, the
+                 label half also works as a toggle row, check mark and all.
       label      dimmed explanatory text, not clickable
       separator  a divider line
     """
@@ -137,6 +138,9 @@ class Panel:
         self.items = items
         self.zones: list[_Zone] = []
         self._hover: int | None = None
+        #: Zone picked with the keyboard (arrows / Tab). None while the mouse
+        #: is in charge; then the highlight simply follows the pointer.
+        self._kbd: int | None = None
         self._signature: tuple | None = None
         #: Bottom-right corner the panel is pinned to while shown, and the
         #: monitor work area it must stay inside. None while hidden.
@@ -149,6 +153,10 @@ class Panel:
         self.win.overrideredirect(True)
         self.win.attributes("-topmost", True)
         self.win.configure(bg=c["bg"])
+        # Alt+F4 on the focused panel arrives as WM_DELETE_WINDOW, whose
+        # default handler destroys the window -- leaving every later right-click
+        # pointing at a dead widget. Closing just hides it, like Esc does.
+        self.win.protocol("WM_DELETE_WINDOW", menu.close)
 
         self.canvas = tk.Canvas(self.win, bg=c["bg"], highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
@@ -336,9 +344,17 @@ class Panel:
         # The label may only use the space left of the chips, otherwise a verbose
         # language runs straight over them.
         avail = x - m.px(GUTTER) - m.px(8)
+        if it.is_checked():
+            self.canvas.create_text(m.px(GUTTER) // 2, mid, text=GLYPH_CHECK,
+                                    anchor="center", font=m.font_glyph, fill=c["accent"])
         self.canvas.create_text(m.px(GUTTER), mid,
                                 text=self._fit(it.resolve_text(), m.font, avail),
                                 anchor="w", font=m.font, fill=c["fg"])
+        if it.action:
+            # The label half toggles; it stops short of the chips so the two
+            # never fight over a click.
+            self.zones.append(_Zone(m.px(PAD_X), y, x - m.px(6), y + h,
+                                    it.action, m.px(HOVER_RADIUS)))
 
         current = it.value() if it.value else None
         multi = isinstance(current, (set, frozenset, tuple, list))
@@ -377,6 +393,7 @@ class Panel:
         return None
 
     def _on_motion(self, event) -> None:
+        self._kbd = None                      # the mouse takes over again
         self._apply_hover(self._zone_at(event.x, event.y))
 
     def _apply_hover(self, idx: int | None) -> None:
@@ -404,7 +421,39 @@ class Panel:
         self.canvas.tag_lower(self._hover_id)
 
     def _on_leave(self, _event) -> None:
-        self._apply_hover(None)
+        if self._kbd is None:
+            self._apply_hover(None)
+
+    # -- Keyboard -------------------------------------------------------
+    def move_focus(self, step: int) -> None:
+        """Arrow keys / Tab: walk the clickable zones in reading order --
+        rows top to bottom, the chips of a row left to right."""
+        if not self.zones:
+            return
+        cur = self._kbd
+        if cur is None:
+            # Start from whatever the mouse is resting on, if anything
+            cur = self._hover if self._hover is not None and self._hover >= 0 else None
+        if cur is None:
+            nxt = 0 if step > 0 else len(self.zones) - 1
+        else:
+            nxt = (cur + step) % len(self.zones)
+        self._kbd = nxt
+        self._apply_hover(nxt)
+
+    def activate_focus(self) -> bool:
+        """Enter / Space: click the zone picked with the keyboard."""
+        if self._kbd is None or not 0 <= self._kbd < len(self.zones):
+            return False
+        self.zones[self._kbd].action()
+        return True
+
+    def set_items(self, items: list[Item]) -> None:
+        """Swap in a new item list (another page, another language). Keyboard
+        focus restarts at the top, since its old position meant another row."""
+        self.items = items
+        if self._kbd is not None:
+            self._kbd = 0
 
     def _on_click(self, event) -> None:
         idx = self._zone_at(event.x, event.y)
@@ -465,7 +514,14 @@ class Panel:
         if not force and self.signature() == self._signature:
             return False
         self.build()
-        self.sync_hover()
+        if self._kbd is not None:
+            # Keep the keyboard focus where it was (the zone list was rebuilt
+            # in the same order) instead of jumping to the mouse pointer.
+            self._kbd = min(self._kbd, len(self.zones) - 1) if self.zones else None
+            self._hover = -1
+            self._apply_hover(self._kbd)
+        else:
+            self.sync_hover()
         return True
 
     def destroy(self) -> None:
@@ -543,13 +599,14 @@ class FluentMenu:
             self.rebuild_fonts()
 
         dark = winui.system_uses_dark_theme()
-        if dark != self.dark or self.panel is None or rescaled:
+        if dark != self.dark or not self._panel_alive() or rescaled:
             self.dark = dark
             self.colors = DARK if dark else LIGHT
             self._discard()
             self.panel = Panel(self, self.items_provider())
         else:
             self.panel.items = self.items_provider()
+            self.panel._kbd = None
             self.panel.build()
 
         # Expand up and to the left, away from the tray
@@ -566,10 +623,22 @@ class FluentMenu:
     def _on_key(self, event):
         if self.key_handler is not None and self.key_handler(event):
             return "break"
-        if event.keysym == "Escape":
+        key = event.keysym
+        if key == "Escape":
             self.close()
             return "break"
-        return None
+        if self.panel is None:
+            return None
+        shift = bool(event.state & 0x0001)
+        if key in ("Down", "Right") or (key == "Tab" and not shift):
+            self.panel.move_focus(+1)
+        elif key in ("Up", "Left", "ISO_Left_Tab") or (key == "Tab" and shift):
+            self.panel.move_focus(-1)
+        elif key in ("Return", "KP_Enter", "space"):
+            self.panel.activate_focus()
+        else:
+            return None
+        return "break"
 
     def refresh(self, force: bool = False) -> None:
         """Called on a timer while the panel is open so the status text keeps up."""
@@ -585,9 +654,23 @@ class FluentMenu:
             self.panel.hidden()
         self.on_closed()
 
+    def _panel_alive(self) -> bool:
+        """Whether the panel window still exists. Belt and braces next to the
+        WM_DELETE_WINDOW handler: should it ever be destroyed anyway, the next
+        right-click builds a new one instead of failing silently forever."""
+        if self.panel is None:
+            return False
+        try:
+            return bool(self.panel.win.winfo_exists())
+        except tk.TclError:
+            return False
+
     def _discard(self) -> None:
         if self.panel is not None:
-            self.panel.destroy()
+            try:
+                self.panel.destroy()
+            except tk.TclError:
+                pass
             self.panel = None
 
     # ------------------------------------------------------------------

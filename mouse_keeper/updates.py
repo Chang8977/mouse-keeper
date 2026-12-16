@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
 import urllib.request
 from typing import Callable
 
@@ -31,7 +32,15 @@ RELEASES_URL = f"https://github.com/{REPO}/releases/latest"
 #: Wait a little after launch: at logon the network is often not up yet, and
 #: the check has no reason to compete with everything else starting then.
 FIRST_DELAY_SEC = 20
+#: After a successful check, the next one is due this much later
 INTERVAL_SEC = 24 * 3600
+#: After a failed one (offline, proxy, rate limit), try again sooner
+RETRY_SEC = 3600
+#: How often the thread wakes up to see whether a check is due. The waiting is
+#: done in short steps against the wall clock because a long timed wait does
+#: not count time spent asleep: a laptop that sleeps every night would
+#: otherwise stretch "daily" into several days.
+POLL_SEC = 15 * 60
 TIMEOUT_SEC = 10
 
 
@@ -71,8 +80,23 @@ def fetch_latest() -> tuple[str, str] | None:
     return tag.lstrip("v"), url
 
 
+def is_due(now: float, last_ok: float | None, last_try: float | None) -> bool:
+    """Whether a check should run now (all times are time.time() values).
+
+    Never tried yet -> yes. Otherwise a day after the last success, but no more
+    than once an hour while it keeps failing. A clock set backwards (a time
+    before the last attempt) counts as due rather than waiting it out.
+    """
+    if last_try is None or now < last_try:
+        return True
+    if now - last_try < RETRY_SEC:
+        return False
+    return last_ok is None or now - last_ok >= INTERVAL_SEC or now < last_ok
+
+
 class UpdateChecker(threading.Thread):
-    """Background thread: check after FIRST_DELAY_SEC, then every INTERVAL_SEC.
+    """Background thread: check FIRST_DELAY_SEC after launch, then daily (see
+    is_due), retrying hourly while offline.
 
     ``enabled`` is consulted before every check, so switching the option off
     takes effect without restarting the thread. ``poke()`` runs a check right
@@ -97,19 +121,24 @@ class UpdateChecker(threading.Thread):
         self._wake.set()
 
     def run(self) -> None:
+        last_ok: float | None = None
+        last_try: float | None = None
         delay = FIRST_DELAY_SEC
         while not self._stop.is_set():
-            self._wake.wait(delay)
+            poked = self._wake.wait(delay)
             self._wake.clear()
             if self._stop.is_set():
                 return
-            delay = INTERVAL_SEC
-            if not self._enabled():
+            delay = POLL_SEC
+            now = time.time()
+            if not self._enabled() or not (poked or is_due(now, last_ok, last_try)):
                 continue
+            last_try = now
             result = fetch_latest()
             if result is None:
-                self._log("update check: no answer (offline or blocked)")
+                self._log("update check: no answer (offline or blocked), retrying in an hour")
                 continue
+            last_ok = now
             version, url = result
             if is_newer(version):
                 self._log(f"update check: {version} available")

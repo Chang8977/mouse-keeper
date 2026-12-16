@@ -195,8 +195,12 @@ ERROR_ALREADY_EXISTS = 183
 _mutex_handle = None
 
 
-def acquire_single_instance(name: str = "Global\\MouseKeeperSingleInstance") -> bool:
+def acquire_single_instance(name: str = "Local\\MouseKeeperSingleInstance") -> bool:
     """Try to take the single-instance lock. False means one is already running.
+
+    The lock is per sign-in session (Local\\): with fast user switching, each
+    signed-in user gets their own copy -- each keeps its own session awake --
+    instead of the second one being told "already running".
 
     The handle is parked in a module-level variable and reclaimed by the system
     when the process exits.

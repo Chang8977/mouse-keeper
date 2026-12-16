@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
-from . import schedule, winapi
+from . import clock, winapi
 from .config import MODE_SMART, Config
 from .i18n import t
 
@@ -37,21 +37,20 @@ STALL_THRESHOLD_SEC = 10.0
 @dataclass
 class Stats:
     jiggles: int = 0
-    #: Wall-clock start of the current "running" stretch. Wall clock rather than
-    #: monotonic so that "stop after N hours" still behaves intuitively across
-    #: a sleep.
+    #: Wall-clock start of the current "running" stretch (for the uptime shown)
     started_at: float = 0.0
     last_jiggle_at: float = 0.0
-    auto_stopped: bool = False   # stopped because the run-time limit was hit
+    auto_stopped: bool = False   # stopped because the auto-stop time came
     stalls: int = 0              # how many freeze/wake events were detected
     blocked: bool = False        # currently unable to inject (locked session)
-    off_hours: bool = False      # paused because the work-hours window closed
     #: When a timed pause ("pause until 13:30") ends; None when there is none
     resume_at: datetime | None = None
-    #: Something the engine switched by itself that deserves a notification:
-    #: "on" / "off" (work hours began / ended) or "resume" (a timed pause
-    #: ended). The UI consumes it -- resets it to "" -- so it shows exactly once.
-    event: str = ""
+    #: When the current run stops by itself; None while paused or when
+    #: auto-stop is off. Fixed when the run starts (see Engine._arm_auto_stop).
+    stop_at: datetime | None = None
+    #: Set when a timed pause ends by itself, so the UI can say so. The UI
+    #: consumes it -- resets it to False -- so it shows exactly once.
+    resumed: bool = False
 
     @property
     def active_seconds(self) -> float:
@@ -74,25 +73,13 @@ class Engine:
         self._lock = threading.Lock()
         self._awake_asserted = False
         self._last_force_jiggle = 0.0
-        #: Whether the previous tick was inside the work-hours window. None
-        #: means "unknown", which makes the next tick apply the schedule as-is.
-        self._was_inside: bool | None = None
         self._thread = threading.Thread(target=self._run, name="engine", daemon=True)
 
     # ------------------------------------------------------------------
     # Public interface
     # ------------------------------------------------------------------
     def start(self) -> None:
-        if self.config.schedule_enabled:
-            # The schedule decides the initial state: launching at 20:00 should
-            # not start keeping alive just because start_active is on.
-            inside = self._inside_now()
-            self._was_inside = inside
-            if inside:
-                self.set_active(True)
-            else:
-                self.stats.off_hours = True
-        elif self.config.start_active:
+        if self.config.start_active:
             self.set_active(True)
         self._thread.start()
 
@@ -109,20 +96,21 @@ class Engine:
             if value == self._active:
                 return
             self._active = value
-            # Any explicit change -- user, hotkey or schedule -- ends "off hours"
-            # and cancels a timed pause; whoever is pausing sets them again.
-            self.stats.off_hours = False
+            # Any explicit change -- user, hotkey or timer -- cancels a timed
+            # pause; pause_until() sets it again right after.
             self.stats.resume_at = None
             if value:
                 self.stats.started_at = time.time()
                 self.stats.auto_stopped = False
                 self.stats.blocked = False
+                self._arm_auto_stop()
                 # Jiggle straight away so presence turns green now rather than
                 # after a full cycle.
                 self._last_force_jiggle = 0.0
             else:
                 self.stats.started_at = 0.0
                 self.stats.blocked = False
+                self.stats.stop_at = None
         self._log("keep-alive started" if value else "keep-alive paused")
         self._on_change()
 
@@ -137,21 +125,26 @@ class Engine:
         """
         self.set_active(False)
         self.stats.resume_at = when
-        self.stats.off_hours = False
         self.stats.auto_stopped = False
         self._log(f"paused until {when:%Y-%m-%d %H:%M}")
         self._on_change()
 
-    def schedule_changed(self) -> None:
-        """Settings of the schedule changed: re-apply it on the next tick.
+    def auto_stop_changed(self) -> None:
+        """The auto-stop switch or time was changed: re-aim the current run."""
+        if self._active:
+            self._arm_auto_stop()
+        self._on_change()
 
-        Turning the schedule on (or moving the window) means "follow it from
-        now on", so the current state is brought in line straight away rather
-        than waiting for the next boundary.
+    def _arm_auto_stop(self) -> None:
+        """Work out when the current run stops: the next time the clock shows
+        the auto-stop time. Started at 09:00 with 18:00 set, that is 18:00
+        today; started at 20:00 for an evening call, it is 18:00 tomorrow --
+        the setting means "stop at 18:00", whenever that next comes round.
         """
-        self._was_inside = None
-        if not self.config.schedule_enabled:
-            self.stats.off_hours = False
+        c = self.config
+        self.stats.stop_at = (clock.next_occurrence(c.auto_stop_at, datetime.now(),
+                                                    clock.DEFAULT_AUTO_STOP)
+                              if c.auto_stop_enabled else None)
 
     # -- Three read-only views for the UI --------------------------------
     def state(self) -> str:
@@ -162,8 +155,6 @@ class Engine:
 
     def state_text(self) -> str:
         state = self.state()
-        if state == "paused" and self.stats.off_hours:
-            return t("state_off_hours")
         if state == "paused" and self.stats.auto_stopped:
             return t("state_stopped")
         return t(f"state_{state}")
@@ -173,9 +164,6 @@ class Engine:
         if not self._active:
             if self.stats.resume_at is not None:
                 return t("detail_resume_at", when=self.when_text(self.stats.resume_at))
-            if self.stats.off_hours:
-                when = self.next_start_text()
-                return t("detail_next_start", when=when) if when else t("detail_start")
             return t("detail_limit") if self.stats.auto_stopped else t("detail_start")
         if self.stats.blocked:
             return t("detail_locked")
@@ -226,12 +214,6 @@ class Engine:
             self._last_force_jiggle = 0.0  # make Always mode fire immediately
         self._on_change()
 
-    def next_start_text(self) -> str:
-        """When the next work-hours window opens, see when_text."""
-        nxt = schedule.next_start(self.config.schedule_days, self.config.schedule_start,
-                                  datetime.now())
-        return self.when_text(nxt) if nxt else ""
-
     @staticmethod
     def when_text(when: datetime) -> str:
         """'13:30' if it is today, else with the weekday: 'Mo 13:30'."""
@@ -249,48 +231,10 @@ class Engine:
             return
         self._log("timed pause over, keep-alive on")
         self.set_active(True)
-        self.stats.event = "resume"
-        self._on_change()
-
-    def _inside_now(self) -> bool:
-        c = self.config
-        return schedule.in_window(c.schedule_days, c.schedule_start, c.schedule_end,
-                                  datetime.now())
-
-    def _check_schedule(self) -> None:
-        """Act on the *edges* of the work-hours window only.
-
-        Reacting to edges rather than forcing the state every tick is what
-        keeps manual control usable: pausing for lunch inside the window, or
-        switching on for an evening call outside it, sticks until the next
-        boundary instead of being undone a second later.
-        """
-        if not self.config.schedule_enabled:
-            self._was_inside = None
-            return
-        inside = self._inside_now()
-        if inside == self._was_inside:
-            return
-        self._was_inside = inside
-        if inside and not self._active:
-            self._log("work hours started, keep-alive on")
-            self.set_active(True)
-            self.stats.event = "on"
-        elif not inside and self._active:
-            self._log("work hours over, keep-alive paused")
-            self.set_active(False)
-            self.stats.off_hours = True
-            self.stats.event = "off"
-        elif not inside:
-            # Already paused when work hours end -- e.g. still on a lunch-style
-            # timed pause. The end of the day wins: drop the pending resume so
-            # it does not switch back on in the evening.
-            self.stats.off_hours = True
-            self.stats.resume_at = None
+        self.stats.resumed = True
         self._on_change()
 
     def _tick(self) -> None:
-        self._check_schedule()
         self._check_resume()
         if not self._active:
             if self._awake_asserted:
@@ -304,10 +248,11 @@ class Engine:
         self._awake_asserted = True
 
         if self._reached_auto_stop():
-            self._log("run-time limit reached, stopping automatically")
+            self._log("auto-stop time reached, stopping")
             with self._lock:
                 self._active = False
                 self.stats.started_at = 0.0
+                self.stats.stop_at = None
                 self.stats.auto_stopped = True
             winapi.release_awake()
             self._awake_asserted = False
@@ -330,8 +275,10 @@ class Engine:
             self._jiggle()
 
     def _reached_auto_stop(self) -> bool:
-        limit = self.config.auto_stop_hours
-        return bool(limit) and self.stats.active_seconds >= limit * 3600
+        # Compared against the clock rather than counted down, so waking from
+        # sleep after the stop time stops straight away.
+        when = self.stats.stop_at
+        return when is not None and datetime.now() >= when
 
     def _should_jiggle(self) -> bool:
         if self.config.mode == MODE_SMART:

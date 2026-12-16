@@ -5,3 +5,4 @@ assets/app.ico
 __pycache__/
 *.pyc
 *.spec
+.pytest_cache/

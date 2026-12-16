@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-from . import schedule
+from . import clock
 from .i18n import LANGUAGES
 
 MODE_SMART = "smart"
@@ -45,24 +45,17 @@ class Config:
     move_pixels: int = 1
     #: Whether to block screen-off and sleep as well
     keep_display_on: bool = True
-    #: Stop automatically after this many hours of running; 0 means never
-    auto_stop_hours: float = 8.0
+    #: Stop by itself when the clock reaches auto_stop_at ("HH:MM")
+    auto_stop_enabled: bool = True
+    auto_stop_at: str = clock.DEFAULT_AUTO_STOP
     #: UI language. "auto" follows the Windows display language.
     language: str = "auto"
     #: Global pause / resume hotkey; an empty string turns it off
     hotkey: str = "ctrl+alt+f12"
-    #: Follow a work-hours schedule: switch on when a window opens, off when it
-    #: closes. Manual toggles in between still work (see engine).
-    schedule_enabled: bool = False
-    #: Weekdays the schedule covers, Monday = 0 ... Sunday = 6
-    schedule_days: list[int] = field(default_factory=lambda: list(schedule.DEFAULT_DAYS))
-    #: "HH:MM". An end earlier than the start runs past midnight.
-    schedule_start: str = schedule.DEFAULT_START
-    schedule_end: str = schedule.DEFAULT_END
     #: Look for a newer release on GitHub (once at startup, then daily)
     check_updates: bool = True
     #: Last time picked in the panel's "Pause until" row ("HH:MM")
-    pause_until: str = schedule.DEFAULT_PAUSE_UNTIL
+    pause_until: str = clock.DEFAULT_PAUSE_UNTIL
     #: Start keeping alive immediately on launch
     start_active: bool = True
     #: Write a log file
@@ -76,7 +69,8 @@ class Config:
         self.idle_threshold_sec = _clamp_int(self.idle_threshold_sec, 10, 280, 60)
         self.interval_sec = _clamp_int(self.interval_sec, 5, 280, 45)
         self.move_pixels = _clamp_int(self.move_pixels, 1, 50, 1)
-        self.auto_stop_hours = _clamp_float(self.auto_stop_hours, 0.0, 72.0, 8.0)
+        self.auto_stop_enabled = bool(self.auto_stop_enabled)
+        self.auto_stop_at = clock.clean_hhmm(self.auto_stop_at, clock.DEFAULT_AUTO_STOP)
         self.keep_display_on = bool(self.keep_display_on)
         self.start_active = bool(self.start_active)
         self.log_enabled = bool(self.log_enabled)
@@ -84,15 +78,8 @@ class Config:
         if not isinstance(self.hotkey, str):
             self.hotkey = "ctrl+alt+f12"
         self.hotkey = self.hotkey.strip().lower()
-        self.schedule_enabled = bool(self.schedule_enabled)
-        self.schedule_days = schedule.clean_days(self.schedule_days)
-        self.schedule_start = schedule.fmt_hhmm(
-            schedule.parse_hhmm(self.schedule_start, schedule.DEFAULT_START))
-        self.schedule_end = schedule.fmt_hhmm(
-            schedule.parse_hhmm(self.schedule_end, schedule.DEFAULT_END))
         self.check_updates = bool(self.check_updates)
-        self.pause_until = schedule.fmt_hhmm(
-            schedule.parse_hhmm(self.pause_until, schedule.DEFAULT_PAUSE_UNTIL))
+        self.pause_until = clock.clean_hhmm(self.pause_until, clock.DEFAULT_PAUSE_UNTIL)
         if self.language != "auto" and self.language not in LANGUAGES:
             self.language = "auto"
 
@@ -120,6 +107,9 @@ class Config:
                 raw = json.loads(path.read_text(encoding="utf-8-sig"))
             except (json.JSONDecodeError, OSError):
                 raw = {}
+            if not isinstance(raw, dict):
+                raw = {}
+            _migrate(raw)
             known = {f.name for f in fields(cls)}
             for key, value in raw.items():
                 if key in known:
@@ -139,15 +129,24 @@ class Config:
         os.replace(tmp, path)
 
 
+def _migrate(raw: dict) -> None:
+    """Carry settings over from files written by older versions.
+
+    1.1.0 and earlier stopped after a number of hours (auto_stop_hours, 0 =
+    never) instead of at a time of day. Only whether it was on survives; the
+    time starts at the default. Keys that no longer exist (the work-hours
+    schedule_* ones among them) are simply ignored by load() and dropped on the
+    next save.
+    """
+    if "auto_stop_enabled" not in raw and "auto_stop_hours" in raw:
+        try:
+            raw["auto_stop_enabled"] = float(raw["auto_stop_hours"]) > 0
+        except (TypeError, ValueError):
+            pass
+
+
 def _clamp_int(value, low: int, high: int, default: int) -> int:
     try:
         return max(low, min(high, int(value)))
-    except (TypeError, ValueError):
-        return default
-
-
-def _clamp_float(value, low: float, high: float, default: float) -> float:
-    try:
-        return max(low, min(high, float(value)))
     except (TypeError, ValueError):
         return default

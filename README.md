@@ -13,8 +13,8 @@ this — keep you green instead of switching you to "Away".
   **Always** (acts on a fixed interval).
 - The cursor does not visibly move, so it never gets in the way of your work.
 - Also keeps the screen on and stops the PC from going to sleep.
-- **Work hours**: switch on and off automatically, e.g. Mon–Fri 09:00–18:00.
 - **Pause until**: take a break and have it resume by itself at a set time, e.g. 13:30.
+- **Auto-stop**: stops by itself at a time you choose, e.g. 18:00, so it never runs all night.
 - Pauses itself while the PC is locked and resumes when you unlock.
 - Recovers on its own after sleep.
 - Global hotkey to pause / resume, which you can change from the panel.
@@ -59,12 +59,11 @@ Right-click the tray icon to open the panel shown in the screenshot above:
 
 | Item | What it does |
 |---|---|
-| Status card | Shows running / paused / locked, or "Off hours" with the next start time. Click to start or pause |
+| Status card | Shows running / paused / locked, or when a pause ends. Click to start or pause |
 | Pause until | Set a time with − / + and click **Pause**; it resumes by itself at that time (see below) |
 | Mode | Smart / Always (see above) |
 | Interval | 30 / 45 / 60 / 90 / 120 / 180 seconds |
-| Auto-stop | Stops by itself after 2 / 4 / 8 / 12 hours and lets you know. Off = never |
-| Work hours | Opens a page to switch the schedule on, choose the days and set the start / end time |
+| Auto-stop at | Click the text to tick it on or off, set the time with − / +. Stops by itself at that time (see below) |
 | Also block screen-off / sleep | Keeps the screen on and stops the PC from sleeping while running |
 | Start with Windows | Starts Mouse Keeper when you sign in |
 | Hotkey | Click, then press the new key combination. `Esc` cancels, `Backspace` turns the hotkey off |
@@ -75,6 +74,8 @@ Right-click the tray icon to open the panel shown in the screenshot above:
 | Quit | Saves the settings and exits |
 
 Changing a setting keeps the panel open, so you can adjust several in a row.
+The panel also works from the keyboard: arrow keys or `Tab` to move, `Enter`
+to choose, `Esc` to close.
 
 The tray icon shows the current state: **green arrow** (running), **grey pause**
 (paused), **amber padlock** (PC locked).
@@ -87,8 +88,15 @@ itself at that time, with a notification. While paused, the button changes to
 **Resume now** if you are back early. If the time has already passed today, it
 means tomorrow.
 
-Starting or pausing by hand, or with the hotkey, cancels the timer. If your work
-hours end during the pause, it stays off for the evening.
+Starting or pausing by hand, or with the hotkey, cancels the timer.
+
+### Auto-stop
+
+So that a forgotten Mouse Keeper does not keep you green all evening, it stops
+by itself at the time on the **Auto-stop at** row (18:00 by default) and lets
+you know. Click the row's text to switch this on or off; − / + move the time by
+15 minutes. If you start it again after that time — for an evening call, say —
+it runs until the same time the next day, so pause it by hand when you are done.
 
 ### Hotkey
 
@@ -98,20 +106,6 @@ combination. It has to include `Ctrl`, `Alt` or `Win`, so it cannot get in the
 way of normal typing (function keys also work with `Shift`, and `F13`–`F24` on
 their own). If another program already uses that combination, you get a
 notification and the old hotkey stays.
-
-### Work hours
-
-Turn on **Run only during work hours** on the Work hours page and Mouse Keeper
-starts by itself when your work hours begin and pauses when they end, with a
-notification each time.
-
-- It only steps in at those two moments. You can still pause it for lunch or
-  switch it on for an evening call, and that stays until the next start or end
-  time.
-- Started outside work hours, it waits, paused, until the next start time.
-- An end time earlier than the start time runs past midnight, e.g.
-  22:00–06:00 for a night shift.
-- Auto-stop still applies as well.
 
 ### Languages
 
@@ -135,16 +129,13 @@ restart Mouse Keeper afterwards.
 | `interval_sec` | `45` | Always mode interval, 5–280 seconds |
 | `move_pixels` | `1` | How far each tiny movement goes (it is undone immediately) |
 | `keep_display_on` | `true` | Also keep the screen on and the PC awake |
-| `auto_stop_hours` | `8.0` | Stop after this many hours, `0` = never |
+| `auto_stop_enabled` | `true` | Stop by itself at `auto_stop_at` |
+| `auto_stop_at` | `"18:00"` | Auto-stop time (`HH:MM`) |
 | `language` | `"auto"` | `auto` or a language code such as `ja`, `de`, `zh-Hans` |
 | `hotkey` | `"ctrl+alt+f12"` | Pause / resume hotkey, `""` = none |
-| `schedule_enabled` | `false` | Follow the work-hours schedule |
-| `schedule_days` | `[0,1,2,3,4]` | Days it covers, Monday = `0` … Sunday = `6` |
-| `schedule_start` | `"09:00"` | Work hours begin (`HH:MM`) |
-| `schedule_end` | `"18:00"` | Work hours end; earlier than the start = past midnight |
 | `check_updates` | `true` | Look for new versions |
 | `pause_until` | `"13:30"` | Last time chosen in the Pause until row |
-| `start_active` | `true` | Start keeping you active right after launch (ignored while work hours are on) |
+| `start_active` | `true` | Start keeping you active right after launch |
 | `log_enabled` | `false` | Write a log file |
 
 Intervals stop at 280 seconds because Teams switches you to "Away" after about
