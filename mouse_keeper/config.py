@@ -61,6 +61,12 @@ class Config:
     start_active: bool = True
     #: Write a log file
     log_enabled: bool = False
+    #: Show the cat above the panel (off by default: this often runs on work
+    #: PCs, and a pet should be something people opt into)
+    show_pet: bool = False
+    desktop_pet: bool = False
+    desktop_pet_position: tuple[int, int] | None = None
+    desktop_pet_locked: bool = False
 
     # ------------------------------------------------------------------
     # Never overwrite a file that could not be read or backed up.
@@ -78,6 +84,15 @@ class Config:
         self.keep_display_on = _boolean(self.keep_display_on, True)
         self.start_active = _boolean(self.start_active, True)
         self.log_enabled = _boolean(self.log_enabled, False)
+        self.show_pet = _boolean(self.show_pet, False)
+        self.desktop_pet = _boolean(self.desktop_pet, False)
+        self.desktop_pet_locked = _boolean(self.desktop_pet_locked, False)
+        position = self.desktop_pet_position
+        if (isinstance(position, (list, tuple)) and len(position) == 2
+                and all(type(value) is int and -2**31 <= value < 2**31 for value in position)):
+            self.desktop_pet_position = tuple(position)
+        else:
+            self.desktop_pet_position = None
         # "" is a deliberate "no hotkey"; only a non-string is treated as broken
         if not isinstance(self.hotkey, str):
             self.hotkey = "ctrl+alt+m"

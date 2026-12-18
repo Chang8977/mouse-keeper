@@ -92,7 +92,7 @@ def main() -> int:
     if "--smoke-test" in sys.argv:
         # Offline package check: no tray, input, settings, or background workers.
         try:
-            from mouse_keeper import icon, tray
+            from mouse_keeper import icon, mascot, tray
             from mouse_keeper.trayicon import TrayIcon
 
             window = TrayIcon(APP_NAME, lambda: None, lambda: None)
@@ -100,9 +100,46 @@ def main() -> int:
             for variant in icon.VARIANTS:
                 for state in icon.STATES:
                     icon.icon_for(state, variant).close()
+            # Exercise all bundled sprite sheets without sending input.
+            import tkinter as tk
+            from mouse_keeper import winui
+            from mouse_keeper.mascot_window import MascotWindow
+
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                layer = MascotWindow(winui.hwnd_of(root))
+                try:
+                    for frame in (mascot.Frame("paused", blink=.5, pupils=(1., 0.), head=(-.5, 0.)),
+                                  mascot.Frame("paused", nap_age=2.5),
+                                  mascot.Frame("paused", gesture=mascot.Gesture("tilt", .5)),
+                                  mascot.Frame("paused", gesture=mascot.Gesture("paw", .5)),
+                                  mascot.Frame("paused", gesture=mascot.Gesture("yawn", .5)),
+                                  mascot.Frame("reach", grip=1.0, slide=-3.6)):
+                        art = mascot.render(frame, (mascot.DISPLAY_WIDTH, mascot.DISPLAY_HEIGHT))
+                        if art.getbbox() is None:
+                            return 1
+                        layer.draw(art, 0, 0)
+                finally:
+                    layer.close()
+                desktop = MascotWindow(draggable=True)
+                try:
+                    desktop.draw(art, 0, 0)
+                finally:
+                    desktop.close()
+            finally:
+                root.destroy()
             return 0 if tray.__version__ == __version__ else 1
         except Exception:
             return 1
+    if "--close-instance" in sys.argv:
+        from mouse_keeper.trayicon import request_close
+
+        try:
+            pid = int(sys.argv[sys.argv.index("--close-instance") + 1])
+        except (IndexError, ValueError):
+            return 2
+        return 0 if pid > 0 and request_close(pid) else 1
     if "--check" in sys.argv:
         return run_self_check()
 

@@ -14,7 +14,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
 
-from . import winui
+from . import winapi, winui
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
@@ -24,7 +24,7 @@ WM_APP = 0x8000
 WM_TRAYICON = WM_APP + 1
 WM_LBUTTONUP = 0x0202
 WM_RBUTTONUP = 0x0205
-WM_DESTROY = 0x0002
+WM_CLOSE = 0x0010
 
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 0x01, 0x02, 0x04, 0x10
@@ -50,6 +50,57 @@ user32.PeekMessageW.argtypes = (ctypes.c_void_p, wintypes.HWND,
                                 wintypes.UINT, wintypes.UINT, wintypes.UINT)
 user32.RegisterWindowMessageW.argtypes = (wintypes.LPCWSTR,)
 user32.RegisterWindowMessageW.restype = wintypes.UINT
+user32.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+user32.FindWindowExW.restype = wintypes.HWND
+user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+user32.PostMessageW.restype = wintypes.BOOL
+
+TRAY_CLASS = "MouseKeeperTray"
+
+# Display on / off notifications (WM_POWERBROADCAST), so the desktop cat can
+# stop animating while nobody can see it.
+WM_POWERBROADCAST = 0x0218
+PBT_POWERSETTINGCHANGE = 0x8013
+DEVICE_NOTIFY_WINDOW_HANDLE = 0
+
+
+class GUID(ctypes.Structure):
+    _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+    def __eq__(self, other):
+        return isinstance(other, GUID) and bytes(self) == bytes(other)
+
+
+#: GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}:
+#: data is 0 = off, 1 = on, 2 = dimmed
+GUID_CONSOLE_DISPLAY_STATE = GUID(0x6FE69556, 0x704A, 0x47A0,
+                                  (ctypes.c_ubyte * 8)(0x8F, 0x24, 0xC2, 0x8D,
+                                                       0x93, 0x6F, 0xDA, 0x47))
+
+
+class POWERBROADCAST_SETTING(ctypes.Structure):
+    _fields_ = [("PowerSetting", GUID), ("DataLength", wintypes.DWORD),
+                ("Data", ctypes.c_ubyte * 1)]
+
+
+user32.RegisterPowerSettingNotification.argtypes = (wintypes.HANDLE, ctypes.POINTER(GUID),
+                                                    wintypes.DWORD)
+user32.RegisterPowerSettingNotification.restype = wintypes.HANDLE
+user32.UnregisterPowerSettingNotification.argtypes = (wintypes.HANDLE,)
+user32.UnregisterPowerSettingNotification.restype = wintypes.BOOL
+
+
+def request_close(pid: int) -> bool:
+    """Ask the tray window owned by this process ID to close."""
+    hwnd = None
+    owner = wintypes.DWORD()
+    while hwnd := user32.FindWindowExW(None, hwnd, TRAY_CLASS, None):
+        if user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) and owner.value == pid:
+            return bool(user32.PostMessageW(hwnd, WM_CLOSE, 0, 0))
+    return False
 
 #: Broadcast to every top-level window when the taskbar is (re)created --
 #: Explorer restarting after a crash, an update or a manual restart. All tray
@@ -99,9 +150,17 @@ class TrayIcon:
     """
 
     def __init__(self, tooltip: str, on_left: Callable[[], None],
-                 on_right: Callable[[], None], class_name: str = "MouseKeeperTray"):
+                 on_right: Callable[[], None], class_name: str = TRAY_CLASS, *,
+                 on_close: Callable[[], None] | None = None,
+                 on_mouse_click: Callable[[int], None] | None = None,
+                 on_display: Callable[[bool], None] | None = None):
         self._on_left = on_left
         self._on_right = on_right
+        self._on_close = on_close
+        self._on_mouse_click = on_mouse_click
+        self._on_display = on_display
+        self._display_notify = None
+        self._mouse_registered = False
         self._hicon = 0
         #: Whether the icon is currently in the notification area
         self._added = False
@@ -135,8 +194,28 @@ class TrayIcon:
         self._nid.uCallbackMessage = WM_TRAYICON
         self._nid.szTip = tooltip[:127]
 
+        if on_display is not None:
+            # Windows answers straight away with the current state, then on
+            # every change. Failing to register just means "assume it is on".
+            self._display_notify = user32.RegisterPowerSettingNotification(
+                wintypes.HANDLE(self.hwnd), ctypes.byref(GUID_CONSOLE_DISPLAY_STATE),
+                DEVICE_NOTIFY_WINDOW_HANDLE) or None
+
     # ------------------------------------------------------------------
     def _wndproc(self, hwnd, msg, wparam, lparam):
+        if (msg == WM_POWERBROADCAST and wparam == PBT_POWERSETTINGCHANGE
+                and self._on_display and lparam):
+            try:
+                setting = ctypes.cast(ctypes.c_void_p(lparam),
+                                      ctypes.POINTER(POWERBROADCAST_SETTING)).contents
+                if setting.PowerSetting == GUID_CONSOLE_DISPLAY_STATE and setting.DataLength:
+                    self._on_display(setting.Data[0] != 0)   # dimmed still counts as on
+            except Exception:
+                pass
+            return 1
+        if msg == WM_CLOSE and self._on_close:
+            self._on_close()
+            return 0
         if msg == WM_TASKBARCREATED and WM_TASKBARCREATED:
             # Without this the icon is simply gone after Explorer restarts,
             # while the app keeps running with no way to reach it.
@@ -152,7 +231,15 @@ class TrayIcon:
             except Exception:
                 pass  # an exception in a callback must not kill the window proc
             return 0
+        if msg == winapi.WM_INPUT and self._mouse_registered and self._on_mouse_click:
+            for button in winapi.raw_mouse_clicks(lparam):
+                self._on_mouse_click(button)
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def set_mouse_clicks(self, enabled: bool) -> None:
+        if self._on_mouse_click and enabled != self._mouse_registered:
+            if winapi.register_mouse_input(self.hwnd if enabled else None):
+                self._mouse_registered = enabled
 
     # ------------------------------------------------------------------
     def show(self, icon_path: str | Path) -> bool:
@@ -225,6 +312,10 @@ class TrayIcon:
             user32.DispatchMessageW(ctypes.byref(self._msg))
 
     def close(self) -> None:
+        self.set_mouse_clicks(False)
+        if self._display_notify:
+            user32.UnregisterPowerSettingNotification(self._display_notify)
+            self._display_notify = None
         self._wanted = False
         if self._added:
             shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self._nid))

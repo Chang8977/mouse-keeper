@@ -30,11 +30,14 @@ def test_quit_when_disk_unwritable():
     app.updater = Mock()
     app.engine = Mock()
     app.menu = Mock()
+    app._desktop_pet = Mock()
     app.tray = Mock()
     app.root = Mock()
+    app._quitting = False
     app.config.save.side_effect = PermissionError("read only")
     tray.App._quit(app)
     app._notify.assert_called_once()
+    app._desktop_pet.close.assert_called_once()
     app.tray.close.assert_called_once()
     app.root.quit.assert_called_once()
 

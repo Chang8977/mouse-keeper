@@ -24,6 +24,7 @@ from .updates import UpdateChecker
 from .config import MODE_FORCE, MODE_SMART, Config, config_path, log_path
 from .engine import Engine
 from .i18n import t
+from .mascot_window import Bounds, MascotView, Point, desktop_bounds
 from .menu import FluentMenu, Item, separator
 from .trayicon import TrayIcon
 
@@ -32,8 +33,11 @@ from .trayicon import TrayIcon
 CADENCE_CHOICES = (30, 45, 60, 90, 120, 180)
 #: How often tray messages are drained
 PUMP_MS = 50
+DRAG_PUMP_MS = 16
 #: How often the icon / tooltip are refreshed
 REFRESH_MS = 2000
+#: How often to ask Windows whether something full-screen is in front
+QUIET_CHECK_SEC = 0.5
 #: How often the open panel refreshes. The detail line is only accurate to the
 #: second, so 1 s is plenty, and Panel.refresh compares content first and skips
 #: the repaint when nothing changed.
@@ -41,6 +45,16 @@ PANEL_REFRESH_MS = 1000
 
 
 class App:
+    #: Whether the display is on (WM_POWERBROADCAST keeps this current)
+    _display_on = True
+    #: The desktop cat is hidden because nobody can see it or something
+    #: full-screen is in front; see _pet_is_quiet
+    _pet_quiet = False
+    _pet_suppressed = False
+    _quiet_checked_at = float("-inf")
+    #: Last tooltip handed to the tray, to skip identical updates
+    _tip = ""
+
     def __init__(self, config: Config | None = None) -> None:
         winui.enable_dpi_awareness()   # must happen before any window exists
 
@@ -49,6 +63,7 @@ class App:
         self._log_lock = threading.Lock()
         self._failure = None
         self._panel_timer = None
+        self._quitting = False
         i18n.set_language(self.config.language)
         self.engine = Engine(self.config, on_change=self._mark_dirty, log=self._log)
 
@@ -59,8 +74,14 @@ class App:
         self._icon_paths = icon_art.export_all(self._icon_dir)   # {variant: {state: path}}
 
         self.tray = TrayIcon(self._tooltip(), on_left=self._on_left_click,
-                             on_right=self._on_right_click)
+                             on_right=self._on_right_click,
+                             on_close=lambda: self.root.after_idle(self._quit),
+                             on_mouse_click=self._on_desktop_mouse_click,
+                             on_display=self._on_display)
         self.menu = FluentMenu(self.root, self._build_items, on_closed=self._on_panel_closed)
+        self._desktop_pet = MascotView(draggable=not self.config.desktop_pet_locked,
+                                      track_desktop=True)
+        self._desktop_placement: tuple[Bounds, bool] | None = None
 
         self.hotkey: winapi.HotKeyListener | None = None
         #: True while the hotkey row is waiting for a new key combination
@@ -79,9 +100,7 @@ class App:
         self._icon_variant: str | None = None
         self._auto_stop_notified = False
         self._dirty = True
-        #: Which page the panel shows: "main" or "language". Ten languages do
-        #: not fit on one row, and the panel deliberately has no cascading
-        #: submenus (see menu.py), so the list is a second page of the panel.
+        #: Which page the panel shows: "main", "language", or "pet".
         self._page = "main"
 
     # ------------------------------------------------------------------
@@ -111,6 +130,9 @@ class App:
             self._notify(t("save_failed"))
 
     def _quit(self) -> None:
+        if self._quitting:
+            return
+        self._quitting = True
         self._capturing = False
         try:
             self._stop_hotkey()
@@ -123,9 +145,12 @@ class App:
                 self.menu.close()
             finally:
                 try:
-                    self.tray.close()
+                    self._desktop_pet.close()
                 finally:
-                    self.root.quit()
+                    try:
+                        self.tray.close()
+                    finally:
+                        self.root.quit()
 
     def _start_hotkey(self, spec: str, quiet: bool = False) -> str | None:
         """Register ``spec`` as the global hotkey. Returns the error, if any.
@@ -168,7 +193,74 @@ class App:
     # ------------------------------------------------------------------
     def _pump_loop(self) -> None:
         self.tray.pump()
-        self.root.after(PUMP_MS, self._pump_loop)
+        if self._quitting:
+            return
+        dragging = self._tick_pet()
+        self.tray.set_mouse_clicks(self._desktop_pet_is_paused())
+        self.root.after(DRAG_PUMP_MS if dragging else PUMP_MS, self._pump_loop)
+
+    def _desktop_pet_is_paused(self) -> bool:
+        return self._uses_desktop_pet() and self.engine.state() == "paused"
+
+    def _uses_desktop_pet(self) -> bool:
+        return self.config.show_pet and self.config.desktop_pet
+
+    def _on_desktop_mouse_click(self, button: int) -> None:
+        if self._desktop_pet_is_paused():
+            self._desktop_pet.click(button)
+
+    def _on_display(self, on: bool) -> None:
+        self._display_on = on
+        self._quiet_checked_at = float("-inf")      # re-check on the next tick
+
+    def _pet_is_quiet(self) -> bool:
+        """Screen off, session locked, or a full-screen app / presentation in
+        front: the desktop cat would be unseen or in the way, so it hides and
+        stops animating. Checked at most twice a second."""
+        now = time.monotonic()
+        if now - self._quiet_checked_at >= QUIET_CHECK_SEC:
+            self._quiet_checked_at = now
+            self._pet_quiet = not self._display_on or winui.user_is_busy()
+        return self._pet_quiet
+
+    def _tick_pet(self) -> bool:
+        panel = self.menu.panel if self.menu.visible else None
+        if self._uses_desktop_pet():
+            if self._pet_is_quiet():
+                if not self._pet_suppressed:
+                    self._pet_suppressed = True
+                    self._desktop_pet.hide()
+                return False
+            self._pet_suppressed = False
+            if self._desktop_placement is None:
+                self._refresh_desktop_placement()
+            saved_bounds, dark = self._desktop_placement
+            drag = self._desktop_pet.drag()
+            bounds = self._desktop_bounds(drag.cursor, drag.position) if drag else saved_bounds
+            self._desktop_pet.tick(self.engine.state(), bounds, dark=dark,
+                                   behind=panel.hwnd if panel is not None else None)
+            if drag and drag.finished and bounds[:2] != saved_bounds[:2]:
+                self.config.desktop_pet_position = bounds[:2]
+                self._desktop_placement = bounds, dark
+                self._save()
+            return drag is not None and not drag.finished
+        self._desktop_pet.hide()
+        if panel is not None:
+            panel.tick_mascot()
+        return False
+
+    def _refresh_desktop_placement(self) -> None:
+        position = self.config.desktop_pet_position
+        bounds = self._desktop_bounds(position or (0, 0), position)
+        self._desktop_placement = bounds, winui.system_uses_dark_theme()
+
+    def _desktop_bounds(self, monitor_point: Point, position: Point | None) -> Bounds:
+        monitor = winui.monitor_at(*monitor_point)
+        if monitor is None:
+            monitor = ((0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight()),
+                       winui.dpi_of(self.root))
+        area, dpi = monitor
+        return desktop_bounds(area, dpi, position)
 
     def _refresh_loop(self) -> None:
         if not self.tray.added and self.tray.ensure():
@@ -179,6 +271,11 @@ class App:
                 or self._current_icon_variant() != self._icon_variant):
             self._dirty = False
             self._apply_state()
+        else:
+            # The remaining time in the tooltip ticks down by the minute
+            self._update_tooltip()
+        if self._uses_desktop_pet():
+            self._refresh_desktop_placement()
         self.root.after(REFRESH_MS, self._refresh_loop)
 
     def _panel_loop(self) -> None:
@@ -202,7 +299,7 @@ class App:
             self._icon_state = state
             self._icon_variant = variant
             self.tray.set_icon(self._icon_paths[variant][state])
-        self.tray.set_tooltip(self._tooltip())
+        self._update_tooltip()
 
         if self.engine.stats.auto_stopped and not self._auto_stop_notified:
             self._auto_stop_notified = True
@@ -228,10 +325,29 @@ class App:
             if self.menu.visible and self._page == "main":
                 self._rebuild_panel()
 
-    def _tooltip(self) -> str:
-        mode = t("opt_smart") if self.config.mode == MODE_SMART else t("opt_force")
-        return (f"{APP_NAME} · {self.engine.state_text()} · "
-                f"{mode} · {self.config.cadence_sec}s")
+    def _tooltip(self, now: datetime | None = None) -> str:
+        """'Mouse Keeper · Running · Stop at 18:00 · 2:13 left' while a stop or
+        resume time is coming up, otherwise the mode and interval."""
+        stats = self.engine.stats
+        resume = stats.resume_at
+        when = resume if resume is not None else (stats.stop_at if self.engine.active else None)
+        head = f"{APP_NAME} · {self.engine.state_text()}"
+        if when is None:
+            mode = t("opt_smart") if self.config.mode == MODE_SMART else t("opt_force")
+            return f"{head} · {mode} · {self.config.cadence_sec}s"
+        now = now or datetime.now()
+        # Whole minutes, rounded up: "0:01 left" until the very end, never "0:00"
+        minutes = max(0, -(-int((when - now).total_seconds()) // 60))
+        label = t("detail_resume_at" if resume is not None else "stop_at",
+                  when=self.engine.when_text(when))
+        left = t("remaining", d=f"{minutes // 60}:{minutes % 60:02d}")
+        return f"{head} · {label} · {left}"
+
+    def _update_tooltip(self) -> None:
+        tip = self._tooltip()
+        if tip != self._tip:
+            self._tip = tip
+            self.tray.set_tooltip(tip)
 
     def _notify(self, message: str) -> None:
         try:
@@ -266,6 +382,8 @@ class App:
     def _build_items(self) -> list[Item]:
         if self._page == "language":
             return self._language_items()
+        if self._page == "pet":
+            return self._pet_items()
         update_rows: list[Item] = []
         if self.config.check_updates and self._update:
             version, _url = self._update
@@ -277,6 +395,7 @@ class App:
                  detail=self._status_detail,
                  countdown=self.engine.countdown,
                  state=self.engine.state,
+                 show_mascot=self.config.show_pet and not self.config.desktop_pet,
                  action=self._toggle_active),
             separator(),
             Item(kind="segmented", text=lambda: t("row_pause_until"),
@@ -311,6 +430,7 @@ class App:
                  checked=lambda: self.config.log_enabled),
             Item(text=lambda: f"{t('row_language')} · {i18n.LANGUAGES[i18n.current()][0]}",
                  action=self._open_page("language")),
+            Item(text=lambda: f"{t('row_pet_settings')}  ›", action=self._open_page("pet")),
             Item(text=lambda: t("row_open_config"), action=self._open_config_dir),
             separator(),
             *update_rows,
@@ -333,6 +453,21 @@ class App:
             items.append(Item(kind="toggle", text=name, action=self._set_language(code),
                               checked=self._language_is(code)))
         return items
+
+    def _pet_items(self) -> list[Item]:
+        desktop_visible = self.config.show_pet and self.config.desktop_pet
+        return [
+            Item(text=lambda: f"‹  {t('row_back')}", action=self._open_page("main")),
+            separator(),
+            Item(kind="toggle", text=lambda: t("row_show_pet"), action=self._toggle_pet,
+                 checked=lambda: self.config.show_pet),
+            Item(kind="toggle", text=lambda: t("row_desktop_pet"),
+                 action=self._toggle_desktop_pet if self.config.show_pet else None,
+                 checked=lambda: self.config.show_pet and self.config.desktop_pet),
+            Item(kind="toggle", text=lambda: t("row_lock_pet_position"),
+                 action=self._toggle_desktop_pet_lock if desktop_visible else None,
+                 checked=lambda: desktop_visible and self.config.desktop_pet_locked),
+        ]
 
     def _pause_options(self) -> list[tuple[str, object]]:
         step = clock.STEP_MINUTES
@@ -388,6 +523,25 @@ class App:
     def _toggle_log(self) -> None:
         self.config.log_enabled = not self.config.log_enabled
         self._after_change(save=True)
+
+    def _toggle_pet(self) -> None:
+        self.config.show_pet = not self.config.show_pet
+        self._pet_settings_changed()
+
+    def _toggle_desktop_pet(self) -> None:
+        self.config.desktop_pet = not self.config.desktop_pet
+        self._pet_settings_changed()
+
+    def _toggle_desktop_pet_lock(self) -> None:
+        self.config.desktop_pet_locked = not self.config.desktop_pet_locked
+        self._desktop_pet.set_draggable(not self.config.desktop_pet_locked)
+        self._pet_settings_changed()
+
+    def _pet_settings_changed(self) -> None:
+        self._desktop_placement = None
+        self._desktop_pet.hide()
+        self._save()
+        self._rebuild_panel()
 
     def _after_change(self, save: bool = False) -> None:
         if save:

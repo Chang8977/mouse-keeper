@@ -97,6 +97,60 @@ def get_cursor_pos() -> tuple[int, int]:
     return pt.x, pt.y
 
 
+# Raw mouse input for press animations while the desktop pet is visible and paused.
+WM_INPUT = 0x00FF
+RIDEV_REMOVE, RIDEV_INPUTSINK = 0x00000001, 0x00000100
+RID_INPUT = 0x10000003
+RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN = 0x0001, 0x0004
+SM_SWAPBUTTON = 23
+
+
+class _RawInputDevice(ctypes.Structure):
+    _fields_ = [("page", wintypes.USHORT), ("usage", wintypes.USHORT),
+                ("flags", wintypes.DWORD), ("target", wintypes.HWND)]
+
+
+class _RawInputHeader(ctypes.Structure):
+    _fields_ = [("kind", wintypes.DWORD), ("size", wintypes.DWORD),
+                ("device", wintypes.HANDLE), ("param", wintypes.WPARAM)]
+
+
+class _RawMouseInput(ctypes.Structure):
+    _fields_ = [("header", _RawInputHeader), ("flags", wintypes.USHORT),
+                ("buttons", wintypes.ULONG), ("raw_buttons", wintypes.ULONG),
+                ("dx", wintypes.LONG), ("dy", wintypes.LONG), ("extra", wintypes.ULONG)]
+
+
+user32.RegisterRawInputDevices.argtypes = (ctypes.POINTER(_RawInputDevice), wintypes.UINT,
+                                          wintypes.UINT)
+user32.RegisterRawInputDevices.restype = wintypes.BOOL
+user32.GetRawInputData.argtypes = (wintypes.HANDLE, wintypes.UINT, ctypes.c_void_p,
+                                  ctypes.POINTER(wintypes.UINT), wintypes.UINT)
+user32.GetRawInputData.restype = wintypes.UINT
+user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+user32.GetSystemMetrics.restype = ctypes.c_int
+
+
+def register_mouse_input(window: int | None) -> bool:
+    flags = RIDEV_INPUTSINK if window is not None else RIDEV_REMOVE
+    device = _RawInputDevice(1, 2, flags, window)  # Generic Desktop / Mouse
+    return bool(user32.RegisterRawInputDevices(ctypes.byref(device), 1, ctypes.sizeof(device)))
+
+
+def raw_mouse_clicks(handle: int) -> tuple[int, ...]:
+    event = _RawMouseInput()
+    capacity = wintypes.UINT(ctypes.sizeof(event))
+    copied = user32.GetRawInputData(handle, RID_INPUT, ctypes.byref(event),
+                                    ctypes.byref(capacity), ctypes.sizeof(_RawInputHeader))
+    presses = event.buttons & (RI_MOUSE_LEFT_BUTTON_DOWN | RI_MOUSE_RIGHT_BUTTON_DOWN)
+    if copied != ctypes.sizeof(event) or event.header.kind != INPUT_MOUSE or not presses:
+        return ()
+    left, right = (3, 1) if user32.GetSystemMetrics(SM_SWAPBUTTON) else (1, 3)
+    return tuple(button for flag, button in ((RI_MOUSE_LEFT_BUTTON_DOWN, left),
+                                             (RI_MOUSE_RIGHT_BUTTON_DOWN, right))
+                 if presses & flag)
+
+
 # --------------------------------------------------------------------------
 # GetLastInputInfo: idle time
 # --------------------------------------------------------------------------

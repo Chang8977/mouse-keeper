@@ -14,6 +14,7 @@ from pathlib import Path
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 dwmapi = ctypes.WinDLL("dwmapi")
+shell32 = ctypes.WinDLL("shell32")
 
 GA_ROOT = 2
 
@@ -35,6 +36,8 @@ user32.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UIN
                               ctypes.c_int, ctypes.c_int, wintypes.UINT)
 user32.LoadImageW.restype = wintypes.HANDLE
 user32.DestroyIcon.argtypes = (wintypes.HICON,)
+user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+user32.GetSystemMetrics.restype = ctypes.c_int
 
 
 def enable_dpi_awareness() -> bool:
@@ -78,6 +81,13 @@ def dpi_of(widget) -> int:
 
 MONITOR_DEFAULTTONEAREST = 2
 MDT_EFFECTIVE_DPI = 0
+SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
+
+
+def virtual_screen() -> tuple[int, int, int, int]:
+    """Return the origin and dimensions of the virtual desktop in pixels."""
+    return (user32.GetSystemMetrics(SM_XVIRTUALSCREEN), user32.GetSystemMetrics(SM_YVIRTUALSCREEN),
+            user32.GetSystemMetrics(SM_CXVIRTUALSCREEN), user32.GetSystemMetrics(SM_CYVIRTUALSCREEN))
 
 
 class MONITORINFO(ctypes.Structure):
@@ -129,6 +139,25 @@ def monitor_at(x: int, y: int) -> tuple[tuple[int, int, int, int], int] | None:
         return (rc.left, rc.top, rc.right, rc.bottom), dpi
     except (OSError, ctypes.ArgumentError):
         return None
+
+
+# SHQueryUserNotificationState: the same check Windows uses to hold back
+# notifications. 1 = not present (locked, screen saver, switched user),
+# 2 = a full-screen app, 3 = full-screen Direct3D (games), 4 = presentation
+# mode, 7 = a full-screen Store app.
+_QUIET_STATES = {1, 2, 3, 4, 7}
+
+
+def user_is_busy() -> bool:
+    """Whether something full-screen is in front or nobody is at the desktop
+    -- the moments a floating window would be in the way or unseen."""
+    try:
+        state = ctypes.c_int()
+        if shell32.SHQueryUserNotificationState(ctypes.byref(state)) != 0:
+            return False
+        return state.value in _QUIET_STATES
+    except (AttributeError, OSError):
+        return False
 
 
 def _set_attr(hwnd: int, attr: int, value: int) -> bool:

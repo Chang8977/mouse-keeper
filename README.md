@@ -17,6 +17,7 @@ A Windows tray utility for managing idle time and keeping the PC awake. Apps suc
 - Global hotkey to pause / resume, which you can change from the panel.
 - Optional start with Windows, and a notification when a new version is out.
 - A modern panel that follows the Windows light / dark theme.
+- An optional cat that keeps you company on the panel or the desktop (off by default).
 - **10 languages**, picked automatically from your Windows display language.
 
 ---
@@ -67,6 +68,7 @@ Right-click the tray icon to open the panel shown in the screenshot above:
 | Check for updates | Lets you know when a new version is out (see [Privacy](#privacy)) |
 | Write log file | Keeps a log for troubleshooting |
 | Language | Choose from the 10 languages |
+| Pet settings | Show the cat on the panel or on the desktop (see below) |
 | Open config folder | Opens the folder holding the settings file |
 | Quit | Saves the settings and exits |
 
@@ -75,7 +77,8 @@ The panel also works from the keyboard: arrow keys or `Tab` to move, `Enter`
 to choose, `Esc` to close.
 
 The tray icon shows the current state: **green arrow** (running), **grey pause**
-(paused), **amber padlock** (PC locked).
+(paused), **amber padlock** (PC locked). Hover over it to see when Mouse Keeper
+will stop or resume, and how long is left.
 
 ### Pause until
 
@@ -103,6 +106,20 @@ combination. It has to include `Ctrl`, `Alt` or `Win`, so it cannot get in the
 way of normal typing (function keys also work with `Shift`, and `F13`–`F24` on
 their own). If another program already uses that combination, you get a
 notification and the old hotkey stays.
+
+### Pet
+
+<img src="docs/pet.png" alt="The cat sitting on top of the panel" width="200">
+
+An optional cat, off by default. Turn on **Show pet** under **Pet settings** and
+it sits on top of the panel: while Mouse Keeper is running it keeps a paw on the
+mouse, while paused it watches your pointer, and if it is left alone for a while
+it falls asleep.
+
+Also turn on **Show pet on desktop** to keep it on the desktop when the panel is
+closed. Drag it wherever you like, or tick **Lock position** to keep it in
+place. It hides by itself while the screen is off or locked, and while a
+full-screen app, video, game or presentation is in front.
 
 ### Languages
 
@@ -134,6 +151,10 @@ restart Mouse Keeper afterwards.
 | `pause_until` | `"13:30"` | Last time chosen in the Pause until row |
 | `start_active` | `true` | Start keeping you active right after launch |
 | `log_enabled` | `false` | Write a log file |
+| `show_pet` | `false` | Show the cat |
+| `desktop_pet` | `false` | Keep the cat on the desktop |
+| `desktop_pet_position` | `null` | Where the desktop cat sits (saved when you drag it) |
+| `desktop_pet_locked` | `false` | Stop the desktop cat from being dragged |
 
 Intervals stop at 280 seconds because Teams switches you to "Away" after about
 five minutes without input.
@@ -156,6 +177,11 @@ is the latest. Nothing else is sent apart from what every web request includes
 (your IP address and the program's name and version). It never downloads or
 installs anything by itself — it only tells you a new version exists. Untick
 **Check for updates** to turn it off completely.
+
+The desktop cat reacts to your mouse clicks while Mouse Keeper is paused. For
+that, Windows tells Mouse Keeper whenever a mouse button is pressed — only which
+button, not where or in which program. Nothing is recorded or sent anywhere.
+This only happens while the desktop cat is shown; turn it off and it stops.
 
 ---
 

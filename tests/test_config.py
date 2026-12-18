@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from mouse_keeper.config import Config, config_path
 
 
@@ -81,3 +83,9 @@ def test_cadence_follows_the_mode():
 def test_existing_hotkey_preserved():
     write_raw({"hotkey": "ctrl+alt+f12"})
     assert Config.load().hotkey == "ctrl+alt+f12"
+
+
+@pytest.mark.parametrize("position", [None, [1], [True, 10], ["10", 30], [2**40, 0]])
+def test_invalid_desktop_pet_position_uses_default(position):
+    write_raw({"desktop_pet_position": position})
+    assert Config.load().desktop_pet_position is None

@@ -52,6 +52,7 @@ Write-Host "Building ($mode) ..." -ForegroundColor Cyan
     --noconsole `
     --name MouseKeeper `
     --icon (Join-Path $root "assets\app.ico") `
+    --add-data "$(Join-Path $root 'assets\status-cat');assets\status-cat" `
     --add-data "$(Join-Path $root 'assets\tray');assets\tray" `
     --distpath (Join-Path $root "dist") `
     --workpath (Join-Path $root "build") `
@@ -74,6 +75,15 @@ if (Test-Path $exe) {
     if (-not $OneFile) {
         $total = [math]::Round(((Get-ChildItem (Split-Path $exe) -Recurse -File | Measure-Object Length -Sum).Sum) / 1MB, 1)
         Write-Host "Folder total $total MB -- move the whole folder if you relocate it." -ForegroundColor DarkGray
+    }
+    # Optional, machine-local: copy the build into an installed copy. Both files
+    # are local only (not in the repository), so a normal checkout skips this.
+    $installConfig = Join-Path $root ".mousekeeper-install-path"
+    $syncScript = Join-Path $root "sync-install.ps1"
+    if (-not $OneFile -and (Test-Path -LiteralPath $installConfig -PathType Leaf) -and
+            (Test-Path -LiteralPath $syncScript -PathType Leaf)) {
+        $installDir = (Get-Content -LiteralPath $installConfig -Raw).Trim()
+        & $syncScript -SourceDir (Split-Path -Parent $exe) -InstallDir $installDir
     }
     Write-Host "Double-click to run; the icon appears in the system tray." -ForegroundColor Green
 } else {

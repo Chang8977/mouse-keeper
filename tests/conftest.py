@@ -89,3 +89,11 @@ def english():
     i18n.set_language("en")
     yield
     i18n.set_language("en")
+
+
+@pytest.fixture(autouse=True)
+def nothing_full_screen(monkeypatch):
+    """Whether a CI runner counts as "busy" (no one signed in at the desktop)
+    must not decide whether the desktop cat is drawn in a test."""
+    from mouse_keeper import winui
+    monkeypatch.setattr(winui, "user_is_busy", lambda: False)

@@ -23,7 +23,8 @@ import tkinter.font as tkfont
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from . import i18n, winui
+from . import i18n, mascot, winui
+from .mascot_window import MascotView, above_panel
 
 # ---- Palettes (follow the system light/dark theme) -----------------------
 LIGHT = dict(bg="#f9f9f9", fg="#1b1b1b", dim="#767676", hover="#ededed",
@@ -38,25 +39,28 @@ DARK = dict(bg="#2c2c2c", fg="#ffffff", dim="#a0a0a0", hover="#383838",
             badge_lock="#d29922", badge_fg="#ffffff")
 
 # ---- Metrics (logical pixels at 96 DPI, scaled at runtime) ---------------
-MIN_WIDTH = 250
+MIN_WIDTH = 234
 #: Deliberately wider than CJK needs: German and Russian labels are noticeably
 #: longer, and a 400 cap would ellipsise a whole batch of rows.
 MAX_WIDTH = 460
 ELLIPSIS = "…"
-ROW_H = 26            # ordinary row
-CARD_H = 50           # status card at the top
-SEG_ROW_H = 30        # row carrying a segmented control
-LABEL_ROW_H = 20
-SEP_H = 7
-PAD_Y = 4
+ROW_H = 23            # ordinary row
+CARD_H = 43           # status card at the top
+SEG_ROW_H = 27        # row carrying a segmented control
+LABEL_ROW_H = 18
+SEP_H = 6
+PAD_Y = 3
 PAD_X = 4
-GUTTER = 26           # left gutter reserved for the check mark
-RIGHT_PAD = 14
+GUTTER = 24           # left gutter reserved for the check mark
+RIGHT_PAD = 12
 HOVER_RADIUS = 4
 CHIP_RADIUS = 4
-CHIP_PAD_X = 6
+CHIP_PAD_X = 5
 CHIP_GAP = 3
-BADGE = 28            # diameter of the round badge on the status card
+BADGE = 24            # diameter of the round badge on the status card
+BADGE_X = GUTTER // 2 + 2
+STATUS_TEXT_X = BADGE_X + BADGE + 9
+STATUS_TIMER_H = 16
 
 GLYPH_CHECK = "✓"
 STATE_GLYPH = {"running": "▶", "paused": "⏸", "locked": "🔒"}
@@ -89,6 +93,7 @@ class Item:
     state: Callable[[], str] | None = None
     detail: Callable[[], str] | None = None
     countdown: Callable[[], str] | None = None
+    show_mascot: bool = False
 
     # segmented only. May also be a callable returning the list, for chips
     # whose labels change while the panel is open.
@@ -147,6 +152,11 @@ class Panel:
         #: monitor work area it must stay inside. None while hidden.
         self._anchor: tuple[int, int] | None = None
         self._area: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._cat = MascotView()
+        self.hwnd: int | None = None
+        self._cat_source: Item | None = None
+        self._screen_position: tuple[int, int] | None = None
+        self._cat_card = (0, 0)
 
         c = menu.colors
         self.win = tk.Toplevel(menu.root)
@@ -168,6 +178,7 @@ class Panel:
         self.canvas.bind("<Enter>", self._on_motion)
         self.canvas.bind("<Leave>", self._on_leave)
         self.canvas.bind("<Button-1>", self._on_click)
+        self.canvas.bind("<Button-3>", self._on_secondary_click)
         self.win.bind("<MouseWheel>", self._wheel)
 
         self.build()
@@ -182,13 +193,13 @@ class Panel:
             if it.kind == "separator":
                 continue
             if it.kind == "segmented":
-                need = (m.px(GUTTER) + m.font.measure(it.resolve_text()) + m.px(12)
+                need = (m.px(GUTTER) + m.font.measure(it.resolve_text()) + m.px(10)
                         + self._chips_width(it) + m.px(RIGHT_PAD))
             elif it.kind == "status":
                 # Measure the real strings. A hard-coded sample would be wrong
                 # the moment the language changes -- "Autom. gestoppt" is far
                 # wider than a three-character CJK state.
-                need = (m.px(GUTTER + BADGE) + m.px(10)
+                need = (m.px(STATUS_TEXT_X)
                         + max(m.font_strong.measure(it.resolve_text()),
                               m.font.measure(it.countdown() if it.countdown else ""),
                               m.font_dim.measure(it.detail() if it.detail else ""))
@@ -197,7 +208,8 @@ class Panel:
                 f = m.font_dim if it.kind == "label" else m.font
                 need = m.px(GUTTER) + f.measure(it.resolve_text()) + m.px(RIGHT_PAD)
             width = max(width, need)
-        return min(m.px(MAX_WIDTH), width)
+        left, _, right, _ = self._area
+        return min(m.px(MAX_WIDTH), right - left if right > left else width, width)
 
     def _fit(self, text: str, font, avail: int) -> str:
         """Truncate with an ellipsis when the text does not fit.
@@ -245,6 +257,7 @@ class Panel:
         """Repaint everything from scratch."""
         m, c = self.menu, self.menu.colors
         self.canvas.delete("all")
+        self._cat_source = None
         self.zones.clear()
         self._signature = self.signature()
 
@@ -278,6 +291,8 @@ class Panel:
             else:
                 y = self._draw_row(it, y, width)
 
+        if self._cat_source is None:
+            self._cat.hide()
         self.width = width
         self.height = y + m.px(PAD_Y)
         self.canvas.configure(width=self.width, height=self.height,
@@ -301,7 +316,7 @@ class Panel:
         avail = width - m.px(GUTTER) - m.px(RIGHT_PAD)
         self.canvas.create_text(m.px(GUTTER), mid,
                                 text=self._fit(it.resolve_text(), m.font, avail),
-                                anchor="w", font=m.font, fill=c["fg"])
+                                anchor="w", font=m.font, fill=c["fg" if it.action else "dim"])
         if it.action:
             self.zones.append(_Zone(m.px(PAD_X), y, width - m.px(PAD_X), y + h,
                                     it.action, m.px(HOVER_RADIUS)))
@@ -310,8 +325,11 @@ class Panel:
     def _draw_status(self, it: Item, y: int, width: int) -> int:
         m, c = self.menu, self.menu.colors
         timer = it.countdown() if it.countdown else ""
-        h = m.px(CARD_H + (19 if timer else 0))
+        h = m.px(CARD_H + (STATUS_TIMER_H if timer else 0))
         state = it.state() if it.state else "paused"
+        if it.show_mascot:
+            self._cat_source = it
+            self._cat_card = (y, y + h)
 
         # A flat coloured badge with a white glyph, the same visual language as
         # the tray icon. Deliberately no progress ring: it would need repainting
@@ -319,7 +337,7 @@ class Panel:
         # rendering artefacts, and what it conveys (seconds until the next move)
         # is not worth that cost.
         box = m.px(BADGE)
-        x0 = m.px(GUTTER) // 2 + m.px(2)
+        x0 = m.px(BADGE_X)
         y0 = y + (h - box) // 2
         self.canvas.create_oval(x0, y0, x0 + box, y0 + box,
                                 fill=c[STATE_COLOR.get(state, "badge_idle")], outline="")
@@ -327,17 +345,17 @@ class Panel:
         self.canvas.create_text(cx, cy, text=STATE_GLYPH.get(state, "▶"),
                                 anchor="center", font=m.font_small, fill=c["badge_fg"])
 
-        tx = x0 + box + m.px(10)
+        tx = m.px(STATUS_TEXT_X)
         avail = width - tx - m.px(RIGHT_PAD)
-        self.canvas.create_text(tx, y + m.px(17),
+        self.canvas.create_text(tx, y + m.px(13),
                                 text=self._fit(it.resolve_text(), m.font_strong, avail),
                                 anchor="w", font=m.font_strong, fill=c["fg"])
-        self.canvas.create_text(tx, y + m.px(34),
+        self.canvas.create_text(tx, y + m.px(29),
                                 text=self._fit(it.detail() if it.detail else "",
                                                m.font_dim, avail),
                                 anchor="w", font=m.font_dim, fill=c["dim"])
         if timer:
-            self.canvas.create_text(tx, y + m.px(52), anchor="w", font=m.font,
+            self.canvas.create_text(tx, y + m.px(45), anchor="w", font=m.font,
                                     text=self._fit(timer, m.font, avail), fill=c["accent"])
         if it.action:
             self.zones.append(_Zone(m.px(PAD_X), y, width - m.px(PAD_X), y + h,
@@ -408,8 +426,38 @@ class Panel:
             self.sync_hover()
 
     def _on_motion(self, event) -> None:
-        self._kbd = None                      # the mouse takes over again
+        self._kbd = None
         self._apply_hover(self._zone_at(event.x, self.canvas.canvasy(event.y)))
+
+    def tick_mascot(self) -> None:
+        source = self._cat_source
+        if source is None or self._screen_position is None:
+            return
+        m = self.menu
+        placement = above_panel(*self._screen_position, self.width, self._area,
+                               (m.px(mascot.DISPLAY_WIDTH), m.px(mascot.DISPLAY_HEIGHT)),
+                               m.px(5), m.px(4))
+        if placement is None:
+            self._cat.hide()
+            return
+
+        state = source.state() if source.state else "paused"
+        zone = None
+        if state == "paused":
+            panel_x, panel_y = self._screen_position
+            scroll_y = round(self.canvas.canvasy(0))
+            top, bottom = self._cat_card
+            top = max(0, top - scroll_y)
+            bottom = min(self.canvas.winfo_height(), bottom - scroll_y)
+            if top < bottom:
+                zone = panel_x, panel_y + top, self.width, bottom - top
+        self._cat.tick(state, placement, dark=m.dark, owner=self.hwnd,
+                       pointer_zone=zone)
+
+    def _on_secondary_click(self, event) -> None:
+        top, bottom = self._cat_card
+        if top <= self.canvas.canvasy(event.y) < bottom:
+            self._cat.click(3)
 
     def _apply_hover(self, idx: int | None) -> None:
         if idx == self._hover:
@@ -507,14 +555,19 @@ class Panel:
         if area is None:
             area = (0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight())
         self._anchor = (int(x), int(y))
+        previous_width = self._area[2] - self._area[0]
         self._area = area
+        if previous_width != area[2] - area[0]:
+            self.build()
         self.canvas.yview_moveto(0)
         self._place()
         self.win.deiconify()
         self.win.lift()
         hwnd = winui.hwnd_of(self.win)
+        self.hwnd = hwnd
         winui.round_corners(hwnd)
         winui.use_dark_titlebar(hwnd, self.menu.dark)
+        self.tick_mascot()
         self.sync_hover()
 
     def _place(self) -> None:
@@ -523,12 +576,15 @@ class Panel:
         x = max(left, min(ax - self.width, right - self.width))
         height = min(self.height, bottom - top)
         y = max(top, min(ay - height, bottom - height))
+        self._screen_position = (x, y)
         self.win.geometry(f"{self.width}x{height}+{x}+{y}")
 
     def hidden(self) -> None:
         """Forget the anchor once withdrawn, so a rebuild while hidden does not
         drag the window around."""
         self._anchor = None
+        self._screen_position = None
+        self._cat.hide()
 
     def refresh(self, force: bool = False) -> bool:
         """Repaint only when something actually changed.
@@ -551,6 +607,7 @@ class Panel:
         return True
 
     def destroy(self) -> None:
+        self._cat.close()
         self.win.destroy()
 
 
