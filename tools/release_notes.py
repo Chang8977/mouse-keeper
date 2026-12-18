@@ -1,5 +1,6 @@
-"""Print the release notes for a version: its CHANGELOG.md section plus the
-install instructions every release shares. Used by the release workflow.
+"""Print the release notes for a version: its CHANGELOG.md section, the
+install instructions every release shares, and links to the same entry in the
+Chinese and Japanese changelogs. Used by the release workflow.
 
     python tools/release_notes.py 1.3.0 notes.md
 
@@ -14,6 +15,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 REPO = "Chang8977/mouse-keeper"
+# Translated changelogs, linked from the notes: (link text, file name).
+TRANSLATIONS = [("简体中文", "CHANGELOG.zh-CN.md"), ("日本語", "CHANGELOG.ja.md")]
 
 
 def changelog_section(version: str, text: str | None = None) -> str:
@@ -64,14 +67,22 @@ def install_section(version: str) -> str:
     return "\n\n".join(parts)
 
 
+def translation_links(version: str) -> str:
+    """Links to this version's entry in each translated changelog, which must
+    have one (an ``<a id="vX.Y.Z">`` anchor above its heading)."""
+    links = []
+    for label, name in TRANSLATIONS:
+        text = (ROOT / name).read_text(encoding="utf-8")
+        changelog_section(version, text)
+        if f'<a id="v{version}"></a>' not in text:
+            raise ValueError(f"{name} has no anchor for {version}")
+        links.append(f"[{label}](https://github.com/{REPO}/blob/main/{name}#v{version})")
+    return " · ".join(links)
+
+
 def release_notes(version: str) -> str:
-    blob = f"https://github.com/{REPO}/blob/v{version}"
-    links = (f"[English]({blob}/README.md) · [简体中文]({blob}/README.zh-CN.md) · "
-             f"[日本語]({blob}/README.ja.md)")
-    previous = previous_version(version)
-    if previous:
-        links += f" · [Full changelog](https://github.com/{REPO}/compare/v{previous}...v{version})"
-    return f"{changelog_section(version)}\n\n{install_section(version)}\n\n{links}\n"
+    return (f"{changelog_section(version)}\n\n{install_section(version)}\n\n"
+            f"{translation_links(version)}\n")
 
 
 if __name__ == "__main__":
