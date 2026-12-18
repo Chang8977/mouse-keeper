@@ -14,6 +14,12 @@ from mouse_keeper.selfupdate import DOWNLOAD_PREFIX, Release, UpdateError
 ZIP = "MouseKeeper-9.9.9-win64.zip"
 
 
+@pytest.fixture(autouse=True)
+def private_work_dir(tmp_path, monkeypatch):
+    """Keep update.log and the work folder out of the real %LOCALAPPDATA%."""
+    monkeypatch.setattr(selfupdate, "work_dir", lambda: tmp_path / "work")
+
+
 def make_zip(entries: dict[str, bytes]) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
