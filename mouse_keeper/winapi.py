@@ -91,6 +91,16 @@ def send_mouse_move(dx: int, dy: int = 0) -> bool:
     return sent == 1
 
 
+user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+MONITOR_DEFAULTTONULL = 0
+
+
+def on_screen(x: int, y: int) -> bool:
+    """Whether (x, y) lies on any monitor."""
+    return bool(user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), MONITOR_DEFAULTTONULL))
+
+
 def get_cursor_pos() -> tuple[int, int]:
     pt = wintypes.POINT()
     user32.GetCursorPos(ctypes.byref(pt))

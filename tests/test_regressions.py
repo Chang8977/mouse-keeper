@@ -71,6 +71,7 @@ def test_sleep_covers_both_resume_and_stop(monkeypatch):
 def test_no_reverse_if_first_move_failed(monkeypatch):
     desk = Mock()
     desk.send_mouse_move.return_value = False
+    desk.get_cursor_pos.return_value = (100, 100)
     monkeypatch.setattr(engine, "winapi", desk)
     monkeypatch.setattr(engine, "JIGGLE_GAP_SEC", 0)
     e = engine.Engine(Config())

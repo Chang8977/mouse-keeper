@@ -305,6 +305,12 @@ class Engine:
 
     def _jiggle(self) -> None:
         px = self.config.move_pixels
+        # Against the right edge of the screen the move out would be clamped
+        # while the move back is not, leaving the pointer shifted: go left
+        # first there, so the pair always cancels out.
+        x, y = winapi.get_cursor_pos()
+        if not winapi.on_screen(x + px, y):
+            px = -px
         ok = winapi.send_mouse_move(px, 0)
         if ok:
             time.sleep(JIGGLE_GAP_SEC)

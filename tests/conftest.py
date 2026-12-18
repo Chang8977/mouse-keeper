@@ -63,12 +63,17 @@ class FakeDesktop:
         self.idle = 0.0
         self.locked = False
         self.awake = False
+        #: One 1920x1080 screen with the pointer in the middle
+        self.cursor = (960, 540)
+        self.width = 1920
 
     def install(self, monkeypatch) -> None:
         from mouse_keeper import engine
         w = engine.winapi
         monkeypatch.setattr(w, "send_mouse_move", lambda dx, dy=0: self.moves.append(dx) or True)
         monkeypatch.setattr(w, "get_idle_seconds", lambda: self.idle)
+        monkeypatch.setattr(w, "get_cursor_pos", lambda: self.cursor)
+        monkeypatch.setattr(w, "on_screen", lambda x, y: 0 <= x < self.width)
         monkeypatch.setattr(w, "is_session_locked", lambda: self.locked)
         monkeypatch.setattr(w, "keep_awake", lambda display=True: setattr(self, "awake", True))
         monkeypatch.setattr(w, "release_awake", lambda: setattr(self, "awake", False))

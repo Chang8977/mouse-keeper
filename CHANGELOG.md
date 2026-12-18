@@ -3,6 +3,13 @@
 What changed in each version of Mouse Keeper. Every release gets a new version
 number; a published version is never replaced.
 
+## [1.3.1] - 2026-12-18
+
+### Fixed
+
+- With the pointer resting against the right edge of the screen, each nudge
+  could leave it one pixel to the left. It now always ends up where it was.
+
 ## [1.3.0] - 2026-12-18
 
 ### Added
