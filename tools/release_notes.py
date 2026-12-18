@@ -34,34 +34,44 @@ def previous_version(version: str, text: str | None = None) -> str | None:
     return versions[i + 1] if i + 1 < len(versions) else None
 
 
-def release_notes(version: str) -> str:
+def _v(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def install_section(version: str) -> str:
+    """How to install this version. Older releases say only what was true then:
+    one-click updates start at 1.3.0; 1.0.0 had no checksum and no CI build."""
     zip_name = f"MouseKeeper-{version}-win64.zip"
+    parts = ["## Install or upgrade"]
+    if _v(version) >= (1, 3, 0):
+        parts.append("From version 1.3.0 on, Mouse Keeper can install updates itself: click the\n"
+                     "update row in its panel.")
+        lead = "Otherwise download"
+    else:
+        lead = "Download"
+    parts.append(f"{lead} `{zip_name}` below, unzip it anywhere and run\n"
+                 "`MouseKeeper\\MouseKeeper.exe`. No installer or admin rights needed. To upgrade\n"
+                 "by hand, quit the old version from the tray first, then replace its folder —\n"
+                 "your settings are kept in `%APPDATA%\\MouseKeeper`.")
+    smartscreen = ('If Windows shows "Windows protected your PC", click **More info → Run anyway**\n'
+                   "(the program is not code-signed).")
+    if _v(version) >= (1, 1, 0):
+        smartscreen += " The `.sha256` file lets you verify the\ndownload."
+        parts += [smartscreen,
+                  "This release was built automatically by GitHub Actions from the tagged source."]
+    else:
+        parts.append(smartscreen)
+    return "\n\n".join(parts)
+
+
+def release_notes(version: str) -> str:
     blob = f"https://github.com/{REPO}/blob/v{version}"
     links = (f"[English]({blob}/README.md) · [简体中文]({blob}/README.zh-CN.md) · "
              f"[日本語]({blob}/README.ja.md)")
     previous = previous_version(version)
     if previous:
         links += f" · [Full changelog](https://github.com/{REPO}/compare/v{previous}...v{version})"
-    return f"""{changelog_section(version)}
-
-## Install or upgrade
-
-From version 1.3.0 on, Mouse Keeper can install updates itself: click the
-update row in its panel.
-
-Otherwise download `{zip_name}` below, unzip it anywhere and run
-`MouseKeeper\\MouseKeeper.exe`. No installer or admin rights needed. To upgrade
-by hand, quit the old version from the tray first, then replace its folder —
-your settings are kept in `%APPDATA%\\MouseKeeper`.
-
-If Windows shows "Windows protected your PC", click **More info → Run anyway**
-(the program is not code-signed). The `.sha256` file lets you verify the
-download.
-
-This release was built automatically by GitHub Actions from the tagged source.
-
-{links}
-"""
+    return f"{changelog_section(version)}\n\n{install_section(version)}\n\n{links}\n"
 
 
 if __name__ == "__main__":
