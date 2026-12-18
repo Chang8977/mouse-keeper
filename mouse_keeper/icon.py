@@ -25,7 +25,10 @@ from pathlib import Path
 
 from PIL import Image
 
-ICO_SIZES = [(16, 16), (24, 24), (32, 32), (48, 48), (64, 64)]
+#: Every small-icon size from 100 % to 300 % scaling, so the tray always gets
+#: an exact match rather than a rescaled neighbour
+ICO_SIZES = [(16, 16), (20, 20), (24, 24), (28, 28), (32, 32), (36, 36),
+             (40, 40), (48, 48), (64, 64)]
 
 RUNNING, PAUSED, LOCKED = "running", "paused", "locked"
 STATES = (RUNNING, PAUSED, LOCKED)

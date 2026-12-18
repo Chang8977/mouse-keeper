@@ -161,7 +161,10 @@ class TrayIcon:
         self._on_display = on_display
         self._display_notify = None
         self._mouse_registered = False
+        self._pending: list[Callable[[], None]] = []
         self._hicon = 0
+        self._icon_path: str | Path | None = None
+        self._icon_size = 0
         #: Whether the icon is currently in the notification area
         self._added = False
         #: Whether it should be: set by show(), cleared by close()
@@ -213,8 +216,14 @@ class TrayIcon:
             except Exception:
                 pass
             return 1
+        # Callbacks that touch the UI are queued and run by pump(), never from
+        # here: this procedure is often called from inside Tk's own event loop
+        # (it dispatches every message of the thread), and calling into
+        # tkinter from there corrupts its interpreter state -- Python then dies
+        # with "PyEval_RestoreThread ... thread state is NULL" on the next Tk
+        # callback. That is exactly what a WM_CLOSE from --close-instance did.
         if msg == WM_CLOSE and self._on_close:
-            self._on_close()
+            self._pending.append(self._on_close)
             return 0
         if msg == WM_TASKBARCREATED and WM_TASKBARCREATED:
             # Without this the icon is simply gone after Explorer restarts,
@@ -223,13 +232,10 @@ class TrayIcon:
             self.ensure()
             return 0
         if msg == WM_TRAYICON:
-            try:
-                if lparam == WM_LBUTTONUP:
-                    self._on_left()
-                elif lparam == WM_RBUTTONUP:
-                    self._on_right()
-            except Exception:
-                pass  # an exception in a callback must not kill the window proc
+            if lparam == WM_LBUTTONUP:
+                self._pending.append(self._on_left)
+            elif lparam == WM_RBUTTONUP:
+                self._pending.append(self._on_right)
             return 0
         if msg == winapi.WM_INPUT and self._mouse_registered and self._on_mouse_click:
             for button in winapi.raw_mouse_clicks(lparam):
@@ -261,14 +267,21 @@ class TrayIcon:
         return self._added
 
     def set_icon(self, icon_path: str | Path) -> None:
-        new_icon = winui.load_icon(icon_path)
+        size = winui.small_icon_size(self.hwnd)
+        new_icon = winui.load_icon(icon_path, size)
         if not new_icon:
             return
+        self._icon_path, self._icon_size = icon_path, size
         old, self._hicon = self._hicon, new_icon
         self._nid.hIcon = new_icon
         if self._added:
             shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(self._nid))
         winui.destroy_icon(old)
+
+    def refresh_scale(self) -> None:
+        """Reload the icon if the display scaling changed since it was loaded."""
+        if self._icon_path and winui.small_icon_size(self.hwnd) != self._icon_size:
+            self.set_icon(self._icon_path)
 
     def set_tooltip(self, text: str) -> None:
         self._nid.szTip = text[:127]
@@ -310,6 +323,14 @@ class TrayIcon:
         while user32.PeekMessageW(ctypes.byref(self._msg), hwnd, 0, 0, 1):  # PM_REMOVE
             user32.TranslateMessage(ctypes.byref(self._msg))
             user32.DispatchMessageW(ctypes.byref(self._msg))
+        # Clicks and close requests queued by _wndproc, run here in ordinary
+        # Python context where calling tkinter is safe.
+        while self._pending:
+            callback = self._pending.pop(0)
+            try:
+                callback()
+            except Exception:
+                pass  # one failing callback must not stop the pump
 
     def close(self) -> None:
         self.set_mouse_clicks(False)

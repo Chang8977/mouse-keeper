@@ -4,6 +4,10 @@ Usage:
     python main.py            # normal launch (lives in the tray)
     python main.py --check    # self-test: does SendInput really reset the
                               # system idle timer on this machine?
+
+Used by the packaged app itself: --smoke-test, --close-instance PID,
+--apply-update DIR PID (installing an update), --updated / --update-failed /
+--start-paused (the restart after one).
 """
 
 from __future__ import annotations
@@ -140,6 +144,19 @@ def main() -> int:
         except (IndexError, ValueError):
             return 2
         return 0 if pid > 0 and request_close(pid) else 1
+    if "--apply-update" in sys.argv:
+        # Started by the previous version, from the downloaded copy: swap the
+        # files once that version has exited, then start the installed exe.
+        from pathlib import Path
+
+        from mouse_keeper import selfupdate
+
+        try:
+            i = sys.argv.index("--apply-update")
+            target, pid = Path(sys.argv[i + 1]), int(sys.argv[i + 2])
+        except (IndexError, ValueError):
+            return 2
+        return selfupdate.apply(target, pid, paused="--start-paused" in sys.argv)
     if "--check" in sys.argv:
         return run_self_check()
 
@@ -155,7 +172,10 @@ def main() -> int:
         i18n.set_language(config.language)
         from mouse_keeper.tray import App
 
-        App(config).run()
+        after_update = ("updated" if "--updated" in sys.argv else
+                        "failed" if "--update-failed" in sys.argv else None)
+        App(config, start_paused="--start-paused" in sys.argv,
+            after_update=after_update).run()
     except Exception as exc:
         _message_box(i18n.t("msg_crashed", app=APP_NAME, err=repr(exc)))
         return 1

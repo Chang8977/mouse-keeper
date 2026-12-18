@@ -2,7 +2,7 @@
 
 **English** · [<span lang="zh-CN">简体中文</span>](README.zh-CN.md) · [<span lang="ja">日本語</span>](README.ja.md)
 
-A Windows tray utility for managing idle time and keeping the PC awake. Apps such as Teams determine availability independently.
+A Windows tray utility that moves the mouse slightly at set intervals to keep the PC awake. Apps such as Teams determine availability independently.
 
 <img src="docs/screenshot-en.png" alt="Mouse Keeper's tray panel" width="360">
 
@@ -15,7 +15,7 @@ A Windows tray utility for managing idle time and keeping the PC awake. Apps suc
 - Pauses itself while the PC is locked and resumes when you unlock.
 - Recovers on its own after sleep.
 - Global hotkey to pause / resume, which you can change from the panel.
-- Optional start with Windows, and a notification when a new version is out.
+- Optional start with Windows, and one-click updates when a new version is out.
 - A modern panel that follows the Windows light / dark theme.
 - An optional cat that keeps you company on the panel or the desktop (off by default).
 - **10 languages**, picked automatically from your Windows display language.
@@ -33,6 +33,10 @@ A Windows tray utility for managing idle time and keeping the PC awake. Apps suc
 
 No installer and no admin rights are needed. If you move the program later,
 move the whole `MouseKeeper` folder, not just the exe.
+
+When a new version is out, an **Update to … now** row appears in the panel,
+just above **Quit**. Click it and Mouse Keeper downloads the update, checks it, installs
+it and restarts by itself. If something goes wrong, nothing changes.
 
 > **See "Windows protected your PC"?** Click **More info**, then **Run anyway**.
 
@@ -65,6 +69,7 @@ Right-click the tray icon to open the panel shown in the screenshot above:
 | Also block screen-off / sleep | Keeps the screen on and stops the PC from sleeping while running |
 | Start with Windows | Starts Mouse Keeper when you sign in |
 | Hotkey | Click, then press the new key combination. `Esc` cancels, `Backspace` turns the hotkey off |
+| Update to … now | Only shown when a new version is out: installs it and restarts (see above) |
 | Check for updates | Lets you know when a new version is out (see [Privacy](#privacy)) |
 | Write log file | Keeps a log for troubleshooting |
 | Language | Choose from the 10 languages |
@@ -118,7 +123,7 @@ it falls asleep.
 
 Also turn on **Show pet on desktop** to keep it on the desktop when the panel is
 closed. Drag it wherever you like, or tick **Lock position** to keep it in
-place. It hides by itself while the screen is off or locked, and while a
+place. Double-click it to start or pause, and right-click it to open the panel. It hides by itself while the screen is off or locked, and while a
 full-screen app, video, game or presentation is in front.
 
 ### Languages
@@ -174,9 +179,11 @@ By default, Mouse Keeper requests a one-pixel movement followed by a return move
 Checking for updates is the only time Mouse Keeper goes online: one request to
 GitHub about 20 seconds after it starts, then once a day, asking which version
 is the latest. Nothing else is sent apart from what every web request includes
-(your IP address and the program's name and version). It never downloads or
-installs anything by itself — it only tells you a new version exists. Untick
-**Check for updates** to turn it off completely.
+(your IP address and the program's name and version). It never downloads
+anything by itself: only when you click **Update to … now** does it download
+the new version from this project's GitHub releases, and it checks the file
+against the published SHA-256 before installing it. Untick **Check for updates**
+to turn the check off completely.
 
 The desktop cat reacts to your mouse clicks while Mouse Keeper is paused. For
 that, Windows tells Mouse Keeper whenever a mouse button is pressed — only which

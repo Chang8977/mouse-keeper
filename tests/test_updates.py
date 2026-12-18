@@ -4,6 +4,7 @@ import json
 import pytest
 
 from mouse_keeper import updates
+from mouse_keeper.selfupdate import Release
 from mouse_keeper.updates import INTERVAL_SEC, RETRY_SEC, is_due, is_newer, parse_version
 
 
@@ -44,11 +45,24 @@ class FakeResponse(io.BytesIO):
         return False
 
 
+DL = "https://github.com/Chang8977/mouse-keeper/releases/download/v1.2.0/"
+ASSETS = [{"name": "MouseKeeper-1.2.0-win64.zip", "browser_download_url": DL + "MouseKeeper-1.2.0-win64.zip"},
+          {"name": "MouseKeeper-1.2.0-win64.zip.sha256",
+           "browser_download_url": DL + "MouseKeeper-1.2.0-win64.zip.sha256"}]
+
+
 @pytest.mark.parametrize("payload, expected", [
     ({"tag_name": "v1.2.0", "html_url": "https://github.com/x/y/releases/tag/v1.2.0"},
-     ("1.2.0", "https://github.com/x/y/releases/tag/v1.2.0")),
+     Release("1.2.0", "https://github.com/x/y/releases/tag/v1.2.0")),
     ({"tag_name": "v1.2.0", "html_url": "https://evil.example/"},
-     ("1.2.0", updates.RELEASES_URL)),
+     Release("1.2.0", updates.RELEASES_URL)),
+    ({"tag_name": "v1.2.0", "assets": ASSETS},
+     Release("1.2.0", updates.RELEASES_URL, ASSETS[0]["browser_download_url"],
+             ASSETS[1]["browser_download_url"])),
+    # Assets hosted anywhere else are never offered for download
+    ({"tag_name": "v1.2.0", "assets": [{"name": "MouseKeeper-1.2.0-win64.zip",
+                                         "browser_download_url": "https://evil.example/x.zip"}]},
+     Release("1.2.0", updates.RELEASES_URL)),
     ({"tag_name": "v1.2.0", "draft": True}, None),
     ({"tag_name": "v1.2.0", "prerelease": True}, None),
     ({"tag_name": "nightly"}, None),

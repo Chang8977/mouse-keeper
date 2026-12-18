@@ -19,12 +19,13 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
-from . import APP_NAME, __version__, autostart, clock, i18n, icon as icon_art, winapi, winui
+from . import APP_NAME, __version__, autostart, clock, i18n, icon as icon_art, selfupdate, winapi, winui
+from .selfupdate import Release
 from .updates import UpdateChecker
 from .config import MODE_FORCE, MODE_SMART, Config, config_path, log_path
 from .engine import Engine
 from .i18n import t
-from .mascot_window import Bounds, MascotView, Point, desktop_bounds
+from .mascot_window import MENU, TOGGLE, Bounds, MascotView, Point, desktop_bounds
 from .menu import FluentMenu, Item, separator
 from .trayicon import TrayIcon
 
@@ -54,10 +55,22 @@ class App:
     _quiet_checked_at = float("-inf")
     #: Last tooltip handed to the tray, to skip identical updates
     _tip = ""
+    #: Installing an update: downloading now / the download's outcome (a
+    #: folder or an exception, handed over by the download thread) / whether
+    #: it failed this session, after which the row opens the release page
+    _installing = False
+    _install_result: Path | BaseException | None = None
+    _install_failed = False
 
-    def __init__(self, config: Config | None = None) -> None:
+    def __init__(self, config: Config | None = None, *, start_paused: bool = False,
+                 after_update: str | None = None) -> None:
+        """``start_paused``: begin paused whatever start_active says (an
+        update restarting a paused app). ``after_update``: "updated" or
+        "failed" when started by the updater."""
         winui.enable_dpi_awareness()   # must happen before any window exists
 
+        self._start_paused = start_paused
+        self._after_update = after_update
         self.config = config if config is not None else Config.load()
         self._pause_time = self.config.pause_until
         self._log_lock = threading.Lock()
@@ -79,17 +92,18 @@ class App:
                              on_mouse_click=self._on_desktop_mouse_click,
                              on_display=self._on_display)
         self.menu = FluentMenu(self.root, self._build_items, on_closed=self._on_panel_closed)
-        self._desktop_pet = MascotView(draggable=not self.config.desktop_pet_locked,
+        self._desktop_pet = MascotView(interactive=True,
+                                      draggable=not self.config.desktop_pet_locked,
                                       track_desktop=True)
         self._desktop_placement: tuple[Bounds, bool] | None = None
 
         self.hotkey: winapi.HotKeyListener | None = None
         #: True while the hotkey row is waiting for a new key combination
         self._capturing = False
-        #: (version, release page URL) once a newer release has been seen.
+        #: The newer release, once one has been seen.
         #: Written by the update thread, read on the main thread; a tuple is
         #: swapped in atomically, so no lock is needed.
-        self._update: tuple[str, str] | None = None
+        self._update: Release | None = None
         self._update_notified: str | None = None
         self.updater = UpdateChecker(enabled=lambda: self.config.check_updates,
                                      on_found=self._on_update_found, log=self._log)
@@ -113,9 +127,17 @@ class App:
             # Usually the taskbar is not up yet (starting with Windows);
             # _refresh_loop keeps retrying until it is.
             self._log("tray icon not added yet, will retry")
-        self.engine.start()
+        self.engine.start(active=False if self._start_paused else None)
         self._start_hotkey(self.config.hotkey)
         self.updater.start()
+        if self._after_update == "updated":
+            self._log(f"updated to {__version__}")
+            selfupdate.cleanup()
+            self.root.after(1500, lambda: self._notify(t("notify_updated", v=__version__)))
+        elif self._after_update == "failed":
+            self._install_failed = True
+            self._log("update failed, still on this version (see update.log)")
+            self.root.after(1500, lambda: self._notify(t("notify_update_failed")))
         self.root.after(PUMP_MS, self._pump_loop)
         self.root.after(REFRESH_MS, self._refresh_loop)
         self._log(f"{APP_NAME} {__version__} started, lang={i18n.current()}, "
@@ -197,6 +219,11 @@ class App:
             return
         dragging = self._tick_pet()
         self.tray.set_mouse_clicks(self._desktop_pet_is_paused())
+        if self._install_result is not None:
+            result, self._install_result = self._install_result, None
+            self._finish_install(result)
+            if self._quitting:
+                return
         self.root.after(DRAG_PUMP_MS if dragging else PUMP_MS, self._pump_loop)
 
     def _desktop_pet_is_paused(self) -> bool:
@@ -243,6 +270,13 @@ class App:
                 self.config.desktop_pet_position = bounds[:2]
                 self._desktop_placement = bounds, dark
                 self._save()
+            for kind, (x, y) in self._desktop_pet.events():
+                # Double-click: start / pause, like the tray icon's left click.
+                # Right-click: the panel, opening next to the cat.
+                if kind == TOGGLE:
+                    self.root.after_idle(self._on_left_click)
+                elif kind == MENU:
+                    self.root.after_idle(self._open_panel, x, y)
             return drag is not None and not drag.finished
         self._desktop_pet.hide()
         if panel is not None:
@@ -265,6 +299,7 @@ class App:
     def _refresh_loop(self) -> None:
         if not self.tray.added and self.tray.ensure():
             self._log("tray icon added")
+        self.tray.refresh_scale()
         # Lock state and the taskbar theme are both polled rather than pushed,
         # so compare unconditionally here regardless of the dirty flag.
         if (self._dirty or self.engine.state() != self._icon_state
@@ -317,9 +352,10 @@ class App:
             self._notify(t(failure))
         self._failure = failure
         update = self._update if self.config.check_updates else None
-        if update and update[0] != self._update_notified:
-            self._update_notified = update[0]
-            self._notify(t("notify_update", v=update[0]))
+        if update and update.version != self._update_notified:
+            self._update_notified = update.version
+            self._notify(t("notify_update_install" if self._can_install(update)
+                           else "notify_update", v=update.version))
             # The "Update available" row is part of the item list, so a panel
             # that is open right now needs its list rebuilt to show it.
             if self.menu.visible and self._page == "main":
@@ -364,6 +400,12 @@ class App:
         self._apply_state()
 
     def _on_right_click(self) -> None:
+        self._open_panel(*winapi.get_cursor_pos())
+
+    def _open_panel(self, x: int, y: int) -> None:
+        """Open (or, if open, close) the panel with its corner at (x, y)."""
+        if self._quitting:
+            return
         # Always start on the main page rather than wherever we were left
         self._page = "main"
         self._freshen_pause_time()
@@ -371,7 +413,6 @@ class App:
         # popup cannot take focus and will never get the FocusOut that dismisses
         # it when you click elsewhere.
         self.tray.foreground()
-        x, y = winapi.get_cursor_pos()
         self.menu.popup(x, y)
         if self.menu.visible and self._panel_timer is None:
             self._panel_loop()
@@ -385,10 +426,16 @@ class App:
         if self._page == "pet":
             return self._pet_items()
         update_rows: list[Item] = []
-        if self.config.check_updates and self._update:
-            version, _url = self._update
-            update_rows = [Item(text=lambda: t("row_update_available", v=version),
-                                action=self._open_update), separator()]
+        release = self._update
+        if self.config.check_updates and release:
+            v = release.version
+            if self._installing:
+                row = Item(kind="label", text=lambda: t("row_update_downloading", v=v))
+            elif self._can_install(release):
+                row = Item(text=lambda: t("row_update_install", v=v), action=self._install_update)
+            else:
+                row = Item(text=lambda: t("row_update_available", v=v), action=self._open_update)
+            update_rows = [row, separator()]
         return [
             Item(kind="status",
                  text=self.engine.state_text,
@@ -667,17 +714,58 @@ class App:
             self._rebuild_panel()
         self._after_change(save=True)
 
-    def _on_update_found(self, version: str, url: str) -> None:
+    def _on_update_found(self, release: Release) -> None:
         """Called on the update thread: store and flag only."""
         if not self.config.check_updates:
             return
-        self._update = (version, url)
+        self._update = release
         self._dirty = True
 
     def _open_update(self) -> None:
         if self._update:
             self.menu.close()
-            webbrowser.open(self._update[1])
+            webbrowser.open(self._update.page)
+
+    def _can_install(self, release: Release) -> bool:
+        return not self._install_failed and selfupdate.can_install(release)
+
+    def _install_update(self) -> None:
+        """Download, check and unpack the new version in the background; the
+        pump loop picks up the result (_finish_install)."""
+        release = self._update
+        if self._installing or release is None:
+            return
+        self._installing = True
+        self._log(f"installing update {release.version}")
+        self._rebuild_panel()
+
+        def work() -> None:
+            try:
+                result: Path | BaseException = selfupdate.download(
+                    release, cancelled=lambda: self._quitting)
+            except BaseException as exc:      # noqa: BLE001 - reported on the main thread
+                result = exc
+            self._install_result = result
+
+        threading.Thread(target=work, name="update-download", daemon=True).start()
+
+    def _finish_install(self, result: Path | BaseException) -> None:
+        self._installing = False
+        if not isinstance(result, BaseException):
+            try:
+                self._save()
+                selfupdate.launch_apply(result, selfupdate.install_dir(), os.getpid(),
+                                        paused=not self.engine.active)
+            except OSError as exc:
+                result = exc
+            else:
+                self._log("update downloaded, restarting into the new version")
+                self._quit()
+                return
+        self._log(f"update failed: {result!r}")
+        self._install_failed = True
+        self._notify(t("notify_update_failed"))
+        self._rebuild_panel()
 
     def _language_is(self, code: str):
         return lambda: self.config.language == code

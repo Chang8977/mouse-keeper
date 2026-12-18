@@ -47,6 +47,7 @@ def test_pet_settings_remember_desktop_preference():
     Config(show_pet=True).save()                       # someone who switched it on
     app.config = Config.load()
     app._desktop_pet = Mock()
+    app._desktop_pet.events.return_value = []
     app.menu = Mock(panel=None)
     app._update = None
     app._capturing = False
@@ -83,6 +84,7 @@ def test_desktop_pet_stays_in_place_when_dashboard_opens():
     bounds = (1700, 920, 116, 83)
     app._desktop_placement = (bounds, False)
     app._desktop_pet = Mock()
+    app._desktop_pet.events.return_value = []
     app._desktop_pet.drag.return_value = None
     app.menu = Mock(visible=False, panel=Mock(hwnd=123))
     app.engine = Mock()
@@ -133,6 +135,7 @@ def test_desktop_clicks_only_animate_the_visible_paused_pet():
     app.menu = Mock(visible=False)
     app.engine = Mock()
     app._desktop_pet = Mock()
+    app._desktop_pet.events.return_value = []
     app.engine.state.return_value = "paused"
     app._on_desktop_mouse_click(1)
     app._on_desktop_mouse_click(3)
@@ -153,6 +156,7 @@ def test_pet_position_lock_survives_restart_and_hiding():
     saved_position = (100, 350)
     app.config = Config(show_pet=True, desktop_pet_position=saved_position)
     app._desktop_pet = Mock()
+    app._desktop_pet.events.return_value = []
     app.menu = Mock(panel=None)
     app._page = "pet"
 
@@ -188,6 +192,7 @@ def test_drag_saves_on_drop_and_restores_on_restart(monkeypatch):
     app.config = Config(show_pet=True, desktop_pet=True)
     app._desktop_placement = None
     app._desktop_pet = Mock()
+    app._desktop_pet.events.return_value = []
     app.menu = Mock(visible=False)
     app.engine = Mock()
     app.engine.state.return_value = "paused"

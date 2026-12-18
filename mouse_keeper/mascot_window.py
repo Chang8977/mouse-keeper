@@ -34,8 +34,13 @@ DESKTOP_MOTION_HOLD = .13
 
 WM_CANCELMODE, WM_SETCURSOR, WM_MOUSEACTIVATE, WM_NCHITTEST = 0x001F, 0x0020, 0x0021, 0x0084
 WM_LBUTTONDOWN, WM_LBUTTONUP = 0x0201, 0x0202
+WM_RBUTTONDOWN, WM_RBUTTONUP = 0x0204, 0x0205
 HTCLIENT, MA_NOACTIVATE, IDC_SIZEALL = 1, 3, 32646
 SM_SWAPBUTTON, VK_LBUTTON, VK_RBUTTON = 23, 1, 2
+SM_CXDOUBLECLK, SM_CYDOUBLECLK, SM_CXDRAG, SM_CYDRAG = 36, 37, 68, 69
+#: What the desktop cat reports besides drags: a double-click on it, and a
+#: right-click (with the screen point it happened at)
+TOGGLE, MENU = "toggle", "menu"
 PM_REMOVE = 1
 SUBCLASSPROC = c.WINFUNCTYPE(c.c_ssize_t, w.HWND, w.UINT, w.WPARAM, w.LPARAM,
                              c.c_size_t, c.c_size_t)
@@ -84,6 +89,8 @@ user32.GetAsyncKeyState.argtypes = (c.c_int,)
 user32.GetAsyncKeyState.restype = c.c_short
 user32.GetSystemMetrics.argtypes = (c.c_int,)
 user32.GetSystemMetrics.restype = c.c_int
+user32.GetDoubleClickTime.argtypes = ()
+user32.GetDoubleClickTime.restype = w.UINT
 user32.LoadCursorW.argtypes = (w.HINSTANCE, c.c_void_p)
 user32.LoadCursorW.restype = w.HANDLE
 user32.SetCursor.argtypes = (w.HANDLE,)
@@ -148,12 +155,62 @@ def desktop_bounds(area: Bounds, dpi: int, position: Point | None = None) -> Bou
     return max(left, min(x, max_x)), max(top, min(y, max_y)), width, height
 
 
-class MascotWindow:
-    """A window that presents a small alpha bitmap without activating."""
+class PetClicks:
+    """Turns presses and releases on the desktop cat into drags, double-clicks
+    and right-clicks, using the system's own drag and double-click limits.
 
-    def __init__(self, owner: int | None = None, *, draggable: bool = False) -> None:
+    Kept apart from the window so the rules can be tested without one."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, Point]] = []
+        self._last_click: tuple[Point, float] | None = None
+
+    @staticmethod
+    def beyond(a: Point, b: Point, cx: int, cy: int) -> bool:
+        return abs(a[0] - b[0]) > cx // 2 or abs(a[1] - b[1]) > cy // 2
+
+    def moved(self, pressed_at: Point, cursor: Point) -> bool:
+        """Whether a press has turned into a drag: the pointer left the
+        system drag rectangle, so a little jitter never moves the cat."""
+        return self.beyond(pressed_at, cursor, user32.GetSystemMetrics(SM_CXDRAG),
+                           user32.GetSystemMetrics(SM_CYDRAG))
+
+    def click(self, at: Point, when: float) -> None:
+        last, self._last_click = self._last_click, (at, when)
+        if last is None:
+            return
+        where, then = last
+        limit = user32.GetDoubleClickTime() / 1000
+        if when - then <= limit and not self.beyond(
+                where, at, user32.GetSystemMetrics(SM_CXDOUBLECLK),
+                user32.GetSystemMetrics(SM_CYDOUBLECLK)):
+            self._last_click = None          # a third click starts over
+            self.events.append((TOGGLE, at))
+
+    def menu(self, at: Point) -> None:
+        self._last_click = None
+        self.events.append((MENU, at))
+
+    def take(self) -> list[tuple[str, Point]]:
+        events, self.events = self.events, []
+        return events
+
+    def reset(self) -> None:
+        self.events.clear()
+        self._last_click = None
+
+
+class MascotWindow:
+    """A window that presents a small alpha bitmap without activating.
+
+    ``interactive`` windows (the desktop cat) take mouse input: they can be
+    double-clicked and right-clicked, and dragged while ``draggable``. Others
+    (the cat above the panel) let every click through to what is underneath."""
+
+    def __init__(self, owner: int | None = None, *, interactive: bool = False,
+                 draggable: bool = False) -> None:
         flags = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST
-        if not draggable:
+        if not interactive:
             flags |= WS_EX_TRANSPARENT
         self.hwnd = user32.CreateWindowExW(
             flags, "Static", None, WS_POPUP, 0, 0, 0, 0, owner, None, None, None
@@ -169,10 +226,14 @@ class MascotWindow:
         self._bitmap = self._original = None
         self._bits = c.c_void_p()
         self._visible = False
+        self.draggable = draggable
         self._press: Point | None = None
-        self._release: Point | None = None
+        self._pressed_at: Point | None = None
+        self._release: tuple[Point, float] | None = None
+        self._dragging = False
+        self.clicks = PetClicks()
         self._subclass = None
-        if draggable:
+        if interactive:
             self._move_cursor = user32.LoadCursorW(None, IDC_SIZEALL)
             self._message = w.MSG()
             callback = SUBCLASSPROC(self._handle_mouse)
@@ -186,21 +247,30 @@ class MascotWindow:
             return HTCLIENT
         if message == WM_MOUSEACTIVATE:
             return MA_NOACTIVATE
-        if message == WM_SETCURSOR and self._move_cursor:
+        if message == WM_SETCURSOR and self.draggable and self._move_cursor:
             user32.SetCursor(self._move_cursor)
             return 1
         if message == WM_LBUTTONDOWN:
             self._press = c.c_short(lparam).value, c.c_short(lparam >> 16).value
+            self._pressed_at = winapi.get_cursor_pos()
             self._release = None
+            self._dragging = False
             return 0
         if message == WM_LBUTTONUP and self._press is not None:
-            self._release = winapi.get_cursor_pos()
+            self._release = winapi.get_cursor_pos(), time.monotonic()
+            return 0
+        if message == WM_RBUTTONDOWN:
+            return 0
+        if message == WM_RBUTTONUP:
+            self.clicks.menu(winapi.get_cursor_pos())
             return 0
         if message == WM_CANCELMODE:
             self._press = self._release = None
         return comctl32.DefSubclassProc(hwnd, message, wparam, lparam)
 
     def drag(self) -> PetDrag | None:
+        """Process input on the cat. Returns the drag in progress, if any;
+        clicks are collected in ``clicks`` for take_events."""
         if self._subclass is None or not self._visible:
             return None
         while user32.PeekMessageW(c.byref(self._message), self.hwnd, 0, 0, PM_REMOVE):
@@ -210,12 +280,24 @@ class MascotWindow:
         # The pet stays inactive. Poll the primary button after a local press
         # so dragging still works if the pointer outruns the shaped window.
         button = VK_RBUTTON if user32.GetSystemMetrics(SM_SWAPBUTTON) else VK_LBUTTON
-        finished = self._release is not None or user32.GetAsyncKeyState(button) >= 0
-        cursor = self._release if self._release is not None else winapi.get_cursor_pos()
+        release = self._release
+        finished = release is not None or user32.GetAsyncKeyState(button) >= 0
+        cursor = release[0] if release is not None else winapi.get_cursor_pos()
+        if not self._dragging and self.clicks.moved(self._pressed_at, cursor):
+            self._dragging = True
         x, y = self._press
+        dragging = self._dragging
         if finished:
             self._press = self._release = None
+            self._dragging = False
+            if not dragging:
+                self.clicks.click(cursor, release[1] if release else time.monotonic())
+        if not dragging or not self.draggable:
+            return None
         return PetDrag(cursor, (cursor[0] - x, cursor[1] - y), finished)
+
+    def take_events(self) -> list[tuple[str, Point]]:
+        return self.clicks.take()
 
     def _resize(self, width: int, height: int) -> None:
         header = BitmapHeader(c.sizeof(BitmapHeader), width, -height, 1, 32)
@@ -262,6 +344,8 @@ class MascotWindow:
 
     def hide(self) -> None:
         self._press = self._release = None
+        self._dragging = False
+        self.clicks.reset()
         if self._visible:
             user32.ShowWindow(self.hwnd, SW_HIDE)
             self._visible = False
@@ -284,7 +368,9 @@ class MascotWindow:
 class MascotView:
     """Animate and present a cat at the requested screen position."""
 
-    def __init__(self, *, draggable: bool = False, track_desktop: bool = False) -> None:
+    def __init__(self, *, interactive: bool = False, draggable: bool = False,
+                 track_desktop: bool = False) -> None:
+        self._interactive = interactive
         self._draggable = draggable
         self._track_desktop = track_desktop
         self._window: MascotWindow | None = None
@@ -317,7 +403,8 @@ class MascotView:
         try:
             art = mascot.render(frame, (width, height), dark=dark)
             if self._window is None:
-                self._window = MascotWindow(owner, draggable=self._draggable)
+                self._window = MascotWindow(owner, interactive=self._interactive,
+                                            draggable=self._draggable)
             self._window.draw(art, x, y)
             self._window.show(behind=behind)
         except OSError:
@@ -330,11 +417,15 @@ class MascotView:
     def drag(self) -> PetDrag | None:
         return self._window.drag() if self._window is not None else None
 
+    def events(self) -> list[tuple[str, Point]]:
+        """Double-clicks (TOGGLE) and right-clicks (MENU) since the last call."""
+        return self._window.take_events() if self._window is not None else []
+
     def set_draggable(self, draggable: bool) -> None:
-        if self._draggable != draggable:
-            # Build the next window with the correct hit testing style.
-            self.close()
-            self._draggable = draggable
+        # A locked cat still takes clicks; it just no longer moves.
+        self._draggable = draggable
+        if self._window is not None:
+            self._window.draggable = draggable
 
     def _track_pointer(self, now: float, zones: tuple[Bounds, ...]) -> None:
         pointer = winapi.get_cursor_pos()

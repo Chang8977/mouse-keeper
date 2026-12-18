@@ -180,7 +180,7 @@ def test_no_notification_when_stopped_during_request(monkeypatch):
 
     def fetch():
         checker.stop()
-        return "9.9.9", updates.RELEASES_URL
+        return updates.Release("9.9.9", updates.RELEASES_URL)
 
     monkeypatch.setattr(updates, "fetch_latest", fetch)
     checker.poke()

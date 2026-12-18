@@ -82,14 +82,17 @@ class Engine:
     # ------------------------------------------------------------------
     # Public interface
     # ------------------------------------------------------------------
-    def start(self) -> None:
-        if self.config.start_active:
+    def start(self, active: bool | None = None) -> None:
+        """Start the worker; begin active per ``active``, or start_active."""
+        if self.config.start_active if active is None else active:
             self.set_active(True)
         self._thread.start()
 
     def shutdown(self) -> None:
         self._stop.set()
-        self._thread.join(timeout=3.0)
+        # Quitting can come before start() (e.g. a close request during launch)
+        if self._thread.is_alive():
+            self._thread.join(timeout=3.0)
 
     @property
     def active(self) -> bool:

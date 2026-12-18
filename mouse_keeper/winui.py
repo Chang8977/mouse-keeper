@@ -35,6 +35,11 @@ user32.GetDpiForWindow.restype = wintypes.UINT
 user32.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
                               ctypes.c_int, ctypes.c_int, wintypes.UINT)
 user32.LoadImageW.restype = wintypes.HANDLE
+try:                                # Windows 10 1607 and later
+    user32.GetSystemMetricsForDpi.argtypes = (ctypes.c_int, wintypes.UINT)
+    user32.GetSystemMetricsForDpi.restype = ctypes.c_int
+except AttributeError:
+    pass
 user32.DestroyIcon.argtypes = (wintypes.HICON,)
 user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
 user32.GetSystemMetrics.restype = ctypes.c_int
@@ -209,10 +214,26 @@ def taskbar_uses_dark_theme() -> bool:
     return _personalize_flag("SystemUsesLightTheme")
 
 
-def load_icon(path: str | Path) -> int:
-    """Load an HICON from a .ico file. Returns 0 on failure."""
-    return user32.LoadImageW(None, str(path), IMAGE_ICON, 0, 0,
-                             LR_LOADFROMFILE | LR_DEFAULTSIZE) or 0
+SM_CXSMICON = 49
+
+
+def small_icon_size(hwnd: int = 0) -> int:
+    """The pixel size of a small (tray) icon at the DPI of ``hwnd``'s monitor:
+    16 at 100 %, 20 at 125 %, 24 at 150 % ..."""
+    dpi = (user32.GetDpiForWindow(wintypes.HWND(hwnd)) if hwnd else 0) or 96
+    try:
+        size = user32.GetSystemMetricsForDpi(SM_CXSMICON, dpi)
+    except AttributeError:          # before Windows 10 1607
+        size = 0
+    return size or round(16 * dpi / 96)
+
+
+def load_icon(path: str | Path, size: int = 0) -> int:
+    """Load an HICON from a .ico file, at ``size`` pixels if given -- the
+    tray then shows that image as is instead of shrinking a 32 px one, which
+    is what made the icon soft at 125 % / 150 % scaling. Returns 0 on failure."""
+    flags = LR_LOADFROMFILE | (0 if size else LR_DEFAULTSIZE)
+    return user32.LoadImageW(None, str(path), IMAGE_ICON, size, size, flags) or 0
 
 
 def destroy_icon(hicon: int) -> None:

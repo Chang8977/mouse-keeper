@@ -4,8 +4,9 @@ This is the only network access the app makes, and it is deliberately modest:
 one unauthenticated GET of the public "latest release" endpoint, shortly after
 launch and then once a day. Nothing about the machine or its user is sent
 beyond what any HTTPS request carries (the IP address, and a User-Agent naming
-the app and its version). It never downloads or installs anything -- a newer
-version just shows up as a row in the panel that opens the release page.
+the app and its version). It never downloads anything by itself -- a newer
+version just shows up as a row in the panel; only clicking that row downloads
+it (see selfupdate.py), or opens the release page when running from source.
 
 Turning off "Check for updates" in the panel (check_updates in the config)
 stops it entirely.
@@ -24,6 +25,7 @@ import urllib.request
 from typing import Callable
 
 from . import APP_NAME, __version__
+from .selfupdate import Release, release_assets
 
 REPO = "Chang8977/mouse-keeper"
 API_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -60,8 +62,8 @@ def is_newer(candidate: str, current: str = __version__) -> bool:
     return a + (0,) * (n - len(a)) > b + (0,) * (n - len(b))
 
 
-def fetch_latest() -> tuple[str, str] | None:
-    """(version without the leading v, release page URL), or None on any failure."""
+def fetch_latest() -> Release | None:
+    """The latest published release, or None on any failure."""
     req = urllib.request.Request(API_URL, headers={
         "Accept": "application/vnd.github+json",
         "User-Agent": f"{APP_NAME.replace(' ', '')}/{__version__}",
@@ -79,7 +81,8 @@ def fetch_latest() -> tuple[str, str] | None:
     url = str(data.get("html_url") or RELEASES_URL)
     if not url.startswith("https://github.com/"):
         url = RELEASES_URL
-    return tag.lstrip("v"), url
+    version = tag.lstrip("v")
+    return Release(version, url, *release_assets(version, data.get("assets")))
 
 
 def is_due(now: float, last_ok: float | None, last_try: float | None) -> bool:
@@ -106,7 +109,7 @@ class UpdateChecker(threading.Thread):
     """
 
     def __init__(self, enabled: Callable[[], bool],
-                 on_found: Callable[[str, str], None],
+                 on_found: Callable[[Release], None],
                  log: Callable[[str], None] | None = None):
         super().__init__(name="update-check", daemon=True)
         self._enabled = enabled
@@ -143,9 +146,8 @@ class UpdateChecker(threading.Thread):
                 self._log("update check: no answer (offline or blocked), retrying in an hour")
                 continue
             last_ok = now
-            version, url = result
-            if is_newer(version):
-                self._log(f"update check: {version} available")
-                self._on_found(version, url)
+            if is_newer(result.version):
+                self._log(f"update check: {result.version} available")
+                self._on_found(result)
             else:
                 self._log(f"update check: up to date ({__version__})")
