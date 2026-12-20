@@ -9,7 +9,7 @@ from dataclasses import dataclass
 
 from PIL import Image
 
-from . import mascot, winapi, winui
+from . import mascot, roam, winapi, winui
 
 user32 = c.WinDLL("user32", use_last_error=True)
 gdi32 = c.WinDLL("gdi32", use_last_error=True)
@@ -379,29 +379,57 @@ class MascotView:
         self._last_pointer: tuple[int, int] | None = None
         self._last_zones: tuple[Bounds, ...] = ()
         self._motion_until: float | None = None
+        self._roam: roam.Roam | None = None
         self._unavailable = False
+
+    @property
+    def roaming(self) -> bool:
+        """Falling or walking along the taskbar: worth drawing more often."""
+        return self._roam is not None and self._roam.moving
 
     def tick(self, state: str, bounds: Bounds, *, dark: bool,
              owner: int | None = None, pointer_zone: Bounds | None = None,
-             behind: int | None = None) -> None:
+             behind: int | None = None, floor: roam.Floor | None = None) -> None:
         if self._unavailable:
             return
         now = time.monotonic()
         if self._animation is None:
             self._animation = mascot.Animation(now, state)
+        if self._track_desktop and self._roam is None:
+            self._roam = roam.Roam(now)
         if state == self._animation.state == "paused":
             zones = (bounds, pointer_zone) if pointer_zone else (bounds,)
             self._track_pointer(now, zones)
+            # The little mouse mirrors the pointer; the eyes look at the real one.
+            self._animation.look(*mascot.gaze(winapi.get_cursor_pos(), bounds))
         else:
             self._last_pointer = None
             self._motion_until = None
+            if self._roam is not None:
+                self._roam.activity(now, instant=True)
+        if (self._roam is not None and state == "paused"
+                and self._roam.waking(now, floor)):
+            self._animation.wake(now)
         frame = self._animation.frame(now, state)
-        draw = (frame, bounds, dark)
+        away = None
+        if self._roam is not None and state == "paused":
+            away = self._roam.frame(now, bounds, floor)
+        home = away is None or away.cell == roam.HOME
+        draw = (away, frame if home else None, bounds, dark)
         if draw == self._last_draw:
             return
         x, y, width, height = bounds
         try:
-            art = mascot.render(frame, (width, height), dark=dark)
+            if away is not None and away.cell == roam.HOME:
+                # Back home, coming out of the light.
+                art = mascot.teleport(mascot.render(frame, (width, height), dark=dark),
+                                      away.beam, dark=dark,
+                                      center=width * mascot.HOME_CAT_X / mascot.SCENE_WIDTH)
+            elif away is not None:
+                art = mascot.render_roam(away, (width, height), dark=dark)
+                x, y = roam.window_origin(away, (width, height))
+            else:
+                art = mascot.render(frame, (width, height), dark=dark)
             if self._window is None:
                 self._window = MascotWindow(owner, interactive=self._interactive,
                                             draggable=self._draggable)
@@ -450,6 +478,8 @@ class MascotView:
         screen = winui.virtual_screen()
         previous = self._last_pointer
         changed = pointer != previous
+        if changed and previous is not None and self._roam is not None:
+            self._roam.activity(now)
         if not changed and (screen,) == self._last_zones:
             if self._motion_until is None or now < self._motion_until:
                 return
@@ -476,6 +506,8 @@ class MascotView:
         self._animation.pointer(x, offset / vertical_range, now, moved=changed)
 
     def click(self, button: int) -> None:
+        if self._roam is not None:
+            self._roam.activity(time.monotonic())
         if self._animation is not None:
             self._animation.click(button, time.monotonic())
 
@@ -483,6 +515,7 @@ class MascotView:
         if self._window is not None:
             self._window.hide()
         self._animation = None
+        self._roam = None
         self._last_draw = None
         self._last_pointer = None
         self._motion_until = None

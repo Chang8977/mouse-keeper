@@ -94,6 +94,34 @@ def test_paused_pupils_move_before_the_head():
     assert started.pupils == started.head == (0., 0.)
 
 
+def test_gaze_points_from_the_eyes_to_the_real_pointer():
+    bounds = (1000, 500, 132, 94)  # one screen pixel per scene unit
+    eyes = (1000 + mascot.EYES_X, 500 + mascot.EYES_Y)
+    right = mascot.gaze((eyes[0] + 2000, eyes[1]), bounds)
+    assert right == pytest.approx((1., 0.))
+    assert mascot.gaze((eyes[0] - 900, eyes[1] - 900), bounds) == pytest.approx((-1., -1.))
+    assert mascot.gaze((eyes[0] + 900, eyes[1] - 450), bounds) == pytest.approx((1., -.5))
+    reach = mascot.GAZE_REACH * 132
+    near = mascot.gaze((eyes[0] + reach / 4, eyes[1] + reach / 2), bounds)
+    assert near == pytest.approx((.25, .5))
+    assert mascot.gaze((round(eyes[0]), round(eyes[1])), bounds) == (0., 0.)
+
+
+def test_paused_eyes_follow_the_gaze_not_the_little_mouse():
+    cat = mascot.Animation(0, "paused")
+    cat.pointer(-1., 1., 0.)   # little mouse goes to the lower left
+    cat.look(1., -1.)          # the real pointer is up and to the right
+    frame = cat.frame(.5, "paused")
+    assert frame.pointer_x < 0 and frame.pointer_y > 0
+    assert frame.pupils == (1., -1.) and frame.head[0] > .8 and frame.head[1] < -.8
+    restarted = cat.frame(.6, "running")
+    assert restarted.pupils == (0., 0.)
+    cat.look(1., 1.)           # ignored while running
+    cat.frame(.7, "paused")
+    cat.pointer(-1., 0., .7)
+    assert cat.frame(1.5, "paused").pupils[0] < -.9
+
+
 @pytest.mark.parametrize("pick, nap_delay", [
     (min, mascot.NAP_DELAY[0]),
     (max, mascot.NAP_DELAY[1]),
@@ -226,3 +254,43 @@ def test_sheet_geometry_and_visible_frames(frame):
     art = mascot.render(frame, (232, 166), dark=True)
     assert art.size == (232, 166) and art.getbbox() is not None
 
+
+
+def test_paused_head_leans_over_a_fixed_neck():
+    def box(yaw, top, bottom):
+        art = mascot.render(mascot.Frame("paused", head=(yaw, -1.)), (264, 188))
+        return art.crop((0, top, 264, bottom)).getchannel("A").getbbox()
+    ears_left, ears_right = box(-1., 0, 30), box(1., 0, 30)
+    assert ears_right[0] - ears_left[0] >= 6 and ears_right[2] - ears_left[2] >= 6
+    # Where the chin meets the neck nothing moves, so no gap opens there.
+    assert box(-1., 72, 84) == box(0., 72, 84) == box(1., 72, 84)
+
+
+def test_paused_eyes_rise_and_drop_with_the_head():
+    def eye_row(pitch):
+        art = mascot.render(mascot.Frame("paused", head=(0., pitch)), (264, 188))
+        rows = [y for y in range(art.height) for x in range(110, 210)
+                if (lambda r, g, b, a: a > 200 and g > r + 20 and g > b + 60)(*art.getpixel((x, y)))]
+        return sum(rows) / len(rows)
+    up, level, down = eye_row(-1.), eye_row(0.), eye_row(1.)
+    assert level - up >= 8 and down - level >= 8
+
+
+def test_paused_pet_wakes_from_its_nap_and_stays_awake():
+    cat = mascot.Animation(0., "paused", random_delay=lambda low, high: low)
+    nap = mascot.NAP_DELAY[0]
+    assert cat.frame(nap + 10., "paused").nap_age is not None
+    cat.wake(nap + 10.)
+    waking = cat.frame(nap + 10. + mascot.WAKE_TIME / 2, "paused")
+    assert waking.nap_age is not None and 0. < waking.wake < 1.
+    for moment in (nap + 10. + mascot.WAKE_TIME, nap + 60.):
+        awake = cat.frame(moment, "paused")
+        assert awake.nap_age is None and awake.wake == 0.
+    cat.activity(nap + 61.)
+    assert cat.frame(nap + 61. + nap, "paused").nap_age == 0.
+
+
+def test_wake_does_nothing_unless_napping():
+    cat = mascot.Animation(0., "paused", random_delay=lambda low, high: low)
+    cat.wake(1.)
+    assert cat.frame(mascot.NAP_DELAY[0], "paused").nap_age == 0.

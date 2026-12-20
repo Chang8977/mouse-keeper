@@ -3,6 +3,20 @@
 What changed in each version of Mouse Keeper. Every release gets a new version
 number; a published version is never replaced.
 
+## [1.3.2] - 2026-12-20
+
+### Added
+
+- A paused desktop cat left alone for a while now naps, then wakes up, hops
+  down onto the taskbar and wanders along it, sitting, stretching and batting
+  at the air, before curling up there to sleep. Move the mouse and it beams
+  back to its spot.
+
+### Changed
+
+- While paused, the cat's eyes and head follow your real mouse pointer instead
+  of the little mouse beside it, and its head turns further.
+
 ## [1.3.1] - 2026-12-18
 
 ### Fixed

@@ -46,7 +46,7 @@ def test_pet_settings_remember_desktop_preference():
     app = tray.App.__new__(tray.App)
     Config(show_pet=True).save()                       # someone who switched it on
     app.config = Config.load()
-    app._desktop_pet = Mock()
+    app._desktop_pet = Mock(roaming=False)
     app._desktop_pet.events.return_value = []
     app.menu = Mock(panel=None)
     app._update = None
@@ -83,7 +83,8 @@ def test_desktop_pet_stays_in_place_when_dashboard_opens():
     app.config = Config(show_pet=True, desktop_pet=True)
     bounds = (1700, 920, 116, 83)
     app._desktop_placement = (bounds, False)
-    app._desktop_pet = Mock()
+    app._desktop_floor = None
+    app._desktop_pet = Mock(roaming=False)
     app._desktop_pet.events.return_value = []
     app._desktop_pet.drag.return_value = None
     app.menu = Mock(visible=False, panel=Mock(hwnd=123))
@@ -91,10 +92,10 @@ def test_desktop_pet_stays_in_place_when_dashboard_opens():
     app.engine.state.return_value = "running"
 
     app._tick_pet()
-    app._desktop_pet.tick.assert_called_once_with("running", bounds, dark=False, behind=None)
+    app._desktop_pet.tick.assert_called_once_with("running", bounds, dark=False, behind=None, floor=None)
     app.menu.visible = True
     app._tick_pet()
-    app._desktop_pet.tick.assert_called_with("running", bounds, dark=False, behind=123)
+    app._desktop_pet.tick.assert_called_with("running", bounds, dark=False, behind=123, floor=None)
     app._desktop_pet.hide.assert_not_called()
     app.menu.panel.tick_mascot.assert_not_called()
 
@@ -134,7 +135,7 @@ def test_desktop_clicks_only_animate_the_visible_paused_pet():
     app.config = Config(show_pet=True, desktop_pet=True, desktop_pet_locked=True)
     app.menu = Mock(visible=False)
     app.engine = Mock()
-    app._desktop_pet = Mock()
+    app._desktop_pet = Mock(roaming=False)
     app._desktop_pet.events.return_value = []
     app.engine.state.return_value = "paused"
     app._on_desktop_mouse_click(1)
@@ -155,7 +156,7 @@ def test_pet_position_lock_survives_restart_and_hiding():
     app = tray.App.__new__(tray.App)
     saved_position = (100, 350)
     app.config = Config(show_pet=True, desktop_pet_position=saved_position)
-    app._desktop_pet = Mock()
+    app._desktop_pet = Mock(roaming=False)
     app._desktop_pet.events.return_value = []
     app.menu = Mock(panel=None)
     app._page = "pet"
@@ -191,7 +192,8 @@ def test_drag_saves_on_drop_and_restores_on_restart(monkeypatch):
     app = tray.App.__new__(tray.App)
     app.config = Config(show_pet=True, desktop_pet=True)
     app._desktop_placement = None
-    app._desktop_pet = Mock()
+    app._desktop_floor = None
+    app._desktop_pet = Mock(roaming=False)
     app._desktop_pet.events.return_value = []
     app.menu = Mock(visible=False)
     app.engine = Mock()
@@ -201,7 +203,7 @@ def test_drag_saves_on_drop_and_restores_on_restart(monkeypatch):
     app._desktop_pet.drag.return_value = PetDrag(cursor, position, finished=False)
     assert app._tick_pet()
     app._desktop_pet.tick.assert_called_once_with("paused", (*position, 174, 124),
-                                                dark=False, behind=None)
+                                                dark=False, behind=None, floor=None)
     monitor_at.assert_called_with(*cursor)
     assert Config.load().desktop_pet_position is None
 
@@ -211,10 +213,12 @@ def test_drag_saves_on_drop_and_restores_on_restart(monkeypatch):
     assert app.config.desktop_pet_position == position
 
     app._desktop_placement = None
+    app._desktop_floor = None
     app._desktop_pet.drag.return_value = None
     app._tick_pet()
+    # It may wander along the bottom of the monitor it sits on.
     app._desktop_pet.tick.assert_called_with("paused", (*position, 174, 124),
-                                           dark=False, behind=None)
+                                           dark=False, behind=None, floor=(-1920, 0, 1040))
 
     # With the extra screen removed, keep the cat visible and retain its saved spot.
     monitor_at.side_effect = None

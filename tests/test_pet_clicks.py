@@ -43,7 +43,8 @@ def make_app():
     app = tray.App.__new__(tray.App)
     app.config = Config(show_pet=True, desktop_pet=True)
     app._desktop_placement = ((1700, 920, 116, 83), False)
-    app._desktop_pet = Mock()
+    app._desktop_floor = None
+    app._desktop_pet = Mock(roaming=False)
     app._desktop_pet.drag.return_value = None
     app.menu = Mock(visible=False)
     app.engine = Mock()

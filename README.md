@@ -33,8 +33,9 @@ An optional cat to keep you company, off by default.
 Turn on **Show pet** under **Pet settings** in the panel and it sits on top of
 the panel; left alone for a while, it falls asleep. Also turn on **Show pet on
 desktop** and it stays on the desktop: drag it anywhere, or tick **Lock
-position** to keep it in place. Double-click it to start or pause, right-click
-it to open the panel. It hides by itself while the screen is off or locked, or
+position** to keep it in place. While paused and left alone, the desktop cat
+naps, then hops down onto the taskbar to play; move the mouse and it comes
+back. Double-click it to start or pause, right-click it to open the panel. It hides by itself while the screen is off or locked, or
 a full-screen app is in front.
 
 ---

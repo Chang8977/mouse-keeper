@@ -35,6 +35,7 @@ CADENCE_CHOICES = (30, 45, 60, 90, 120, 180)
 #: How often tray messages are drained
 PUMP_MS = 50
 DRAG_PUMP_MS = 16
+ROAM_PUMP_MS = 33          # the desktop cat falling or walking on the taskbar
 #: How often the icon / tooltip are refreshed
 REFRESH_MS = 2000
 #: How often to ask Windows whether something full-screen is in front
@@ -96,6 +97,7 @@ class App:
                                       draggable=not self.config.desktop_pet_locked,
                                       track_desktop=True)
         self._desktop_placement: tuple[Bounds, bool] | None = None
+        self._desktop_floor: tuple[int, int, int] | None = None
 
         self.hotkey: winapi.HotKeyListener | None = None
         #: True while the hotkey row is waiting for a new key combination
@@ -224,7 +226,9 @@ class App:
             self._finish_install(result)
             if self._quitting:
                 return
-        self.root.after(DRAG_PUMP_MS if dragging else PUMP_MS, self._pump_loop)
+        delay = (DRAG_PUMP_MS if dragging else
+                 ROAM_PUMP_MS if self._uses_desktop_pet() and self._desktop_pet.roaming else PUMP_MS)
+        self.root.after(delay, self._pump_loop)
 
     def _desktop_pet_is_paused(self) -> bool:
         return self._uses_desktop_pet() and self.engine.state() == "paused"
@@ -265,10 +269,12 @@ class App:
             drag = self._desktop_pet.drag()
             bounds = self._desktop_bounds(drag.cursor, drag.position) if drag else saved_bounds
             self._desktop_pet.tick(self.engine.state(), bounds, dark=dark,
-                                   behind=panel.hwnd if panel is not None else None)
+                                   behind=panel.hwnd if panel is not None else None,
+                                   floor=None if drag else self._desktop_floor)
             if drag and drag.finished and bounds[:2] != saved_bounds[:2]:
                 self.config.desktop_pet_position = bounds[:2]
                 self._desktop_placement = bounds, dark
+                self._desktop_floor = self._floor_below(bounds)
                 self._save()
             for kind, (x, y) in self._desktop_pet.events():
                 # Double-click: start / pause, like the tray icon's left click.
@@ -287,6 +293,18 @@ class App:
         position = self.config.desktop_pet_position
         bounds = self._desktop_bounds(position or (0, 0), position)
         self._desktop_placement = bounds, winui.system_uses_dark_theme()
+        self._desktop_floor = self._floor_below(bounds)
+
+    @staticmethod
+    def _floor_below(bounds: Bounds) -> tuple[int, int, int] | None:
+        """Where the paused cat can wander: the bottom of its monitor's work
+        area, which is the top edge of a bottom taskbar."""
+        x, y, width, height = bounds
+        monitor = winui.monitor_at(x + width // 2, y + height // 2)
+        if monitor is None:
+            return None
+        left, _, right, bottom = monitor[0]
+        return left, right, bottom
 
     def _desktop_bounds(self, monitor_point: Point, position: Point | None) -> Bounds:
         monitor = winui.monitor_at(*monitor_point)
